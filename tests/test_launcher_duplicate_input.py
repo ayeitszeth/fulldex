@@ -37,10 +37,18 @@ class LauncherDuplicateInputTests(unittest.TestCase):
                        SSR_LIST_SHOT_WAIT='1', FULLDEX_UPDATE_URL='http://127.0.0.1:0/unavailable')
             subprocess.run([str(binary)], cwd=temp, env=env, check=True, timeout=30,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            lines = (temp / 'saves/fulldex-library.txt').read_text().splitlines()
+            lines = self.library_file(temp).read_text().splitlines()
             entries = [shlex.split(line) for line in lines if 'Synthetic.nds' in line]
             self.assertEqual(len(entries), 1)
             self.assertEqual(int(entries[0][1]), expected)
+
+    @staticmethod
+    def library_file(temp):
+        # (The tidy folder layout keeps it with the settings; the older one with the saves.)
+        for sub in ('settings', 'saves'):
+            if (temp / sub / 'fulldex-library.txt').exists():
+                return temp / sub / 'fulldex-library.txt'
+        return temp / 'settings/fulldex-library.txt'
 
     def test_keyboard_and_controller_pair_act_once(self):
         self.check_sequence('pair', 1)
@@ -87,9 +95,9 @@ class LauncherDuplicateInputTests(unittest.TestCase):
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             if sequence == 'modal':
                 # One Down selects Cancel. A duplicate would skip to the picture and import it.
-                self.assertFalse((temp / 'saves/fulldex-art.txt').exists())
+                self.assertFalse((temp / 'saves/fulldex-art.txt').exists() or (temp / 'settings/fulldex-art.txt').exists())
             else:
-                library = temp / 'saves/fulldex-library.txt'
+                library = self.library_file(temp)
                 self.assertTrue(library.exists(), (temp / 'game.log').read_text())
                 entries = [shlex.split(line) for line in library.read_text().splitlines()]
                 favourites = [entry[0] for entry in entries if entry[1] == '1']
