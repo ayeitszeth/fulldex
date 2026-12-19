@@ -78,11 +78,12 @@ class PictureImportTests(unittest.TestCase):
                 env['SSR_LIST_SHOT_WAIT'] = '4'
             subprocess.run([str(binary)], cwd=temp, env=env, check=True, timeout=30,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            choice_file = temp / 'saves/fulldex-art.txt'
+            folder_of = temp / ('settings' if (temp / 'settings/fulldex-art.txt').exists() else 'saves')  # (tidy layout: with the settings)
+            choice_file = folder_of / 'fulldex-art.txt'
             self.assertTrue(choice_file.exists(), (temp / 'game.log').read_text())
             choices = choice_file.read_text().splitlines()
             entries = [shlex.split(line) for line in choices if 'Synthetic.nds' in line]
             self.assertEqual(len(entries), 1)
-            self.assertEqual((temp / 'saves/artwork' / entries[0][1]).read_bytes(), image)
+            self.assertEqual((folder_of / 'artwork' / entries[0][1]).read_bytes(), image)
             original = temp / ('roms/Picture5.PNG' if paging else 'roms/Red.PNG')
             self.assertEqual(original.read_bytes(), image)
