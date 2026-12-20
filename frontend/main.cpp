@@ -10863,10 +10863,22 @@ int main(int argc, char** argv)
         const uint32_t takeMs = SDL_GetTicks() - takeStart; // (the game waits for this part; not for the file)
         auto write = [path = autoStatePath, markPath = autoStateSaveMark, blob, mark, at, takeMs]() {
             const uint32_t writeStart = SDL_GetTicks();
+            fprintf(stderr, "[auto-state] writing frame=%u\n", at);
             const bool saved = !blob->empty() && StateSlots::Save(path, [&](const std::string& temporary) {
                 FILE* f = fopen(temporary.c_str(), "wb");
                 if (!f) return false;
-                const bool wrote = fwrite(blob->data(), 1, blob->size(), f) == blob->size();
+                // In pieces, not one 19 MB write: the SD card serves one request at a time, so anything else the
+                // game writes there meanwhile (its log, play time, the in-game save) waits for at most one piece
+                // (on the Switch, one fwrite of the whole state stopped the game for up to 0.8 s)
+                const size_t piece = 512 * 1024;
+                bool wrote = true;
+                for (size_t off = 0; wrote && off < blob->size(); off += piece) {
+                    const size_t n = std::min(piece, blob->size() - off);
+                    wrote = fwrite(blob->data() + off, 1, n, f) == n && fflush(f) == 0;
+#ifdef __SWITCH__
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1)); // (1 ms: a gap for the game's own requests)
+#endif
+                }
                 return fclose(f) == 0 && wrote;
             });
             if (saved && !mark.empty())
