@@ -3760,6 +3760,9 @@ int PickGame(Folders& fo, std::vector<Launcher::Game>& games, int selected, bool
             }
             if (e.type == SDL_APP_WILLENTERBACKGROUND) appBackgrounded = true;
             if (e.type == SDL_APP_DIDENTERFOREGROUND) { appBackgrounded = false; forceRescan = true; settingsLabelsDirty = true; displayCfgDirty = true; }
+            // (Back from a game on its own screen (a 3DS game, Emerald's): its STARTING message is over. It stayed on
+            // the list until the next tap.)
+            if (e.type == SDL_APP_DIDENTERFOREGROUND && note.rfind("STARTING ", 0) == 0) note.clear();
             if (e.type == SDL_WINDOWEVENT)
             {
                 if (e.window.event == SDL_WINDOWEVENT_EXPOSED) needPresent = true;
