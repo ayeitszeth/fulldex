@@ -81,4 +81,4 @@ same 03A63D0 18 AFD31873 sAshSpriteTemplate
 same 03A6404 18 F48EFCEA sFog2SpriteTemplate
 same 03A643C 18 366E8A64 sSandstormSpriteTemplate
 same 03A6454 8 25C00A42 sSandstormSpriteSheet
-free 0F00000 1D10
+free 0F00000 1EC0

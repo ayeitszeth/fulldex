@@ -106,4 +106,4 @@ same 060EA6C 100 DF75F8E7 sMatchCallWindow_Gfx
 same 060EB6C 20 FDAF6DD1 sPokenavIcon_Pal
 same 060EB8C 3E4 69A8BE36 sPokenavIcon_Gfx
 same 060EF98 8 FD23ADCD sMatchCallTextWindow
-free 0F00000 1F00
+free 0F00000 20A0
