@@ -38,6 +38,139 @@
 #define STBI_WRITE_NO_STDIO
 #include "thirdparty/stb_image_write.h"
 #include "switch_forwarder.h"
+#include <condition_variable>
+#include <mutex>
+#include <thread>
+
+// game.log written by a thread of its own. A line went to the SD card from the thread that logged it, so while the
+// card was busy (the automatic state's 19 MB file replacing the last) the emulator, the 3D or the main thread could
+// stop for up to 0.8 s on a log line (Boundless Black 2, James's Switch, 20 Dec). Now stderr's write only queues the
+// line; a thread below the game, off its core, writes the queue to the file.
+namespace
+{
+// (On the heap and never destroyed: the writer waits on it until the program ends, and the last lines come after
+// the program's own objects are gone.)
+struct LogState
+{
+    std::mutex lock;            // the queue
+    std::mutex io;              // the file: the writer, or a read of the log through stderr (Diagnostics::TailStream)
+    std::condition_variable wake, empty;
+    std::string queue;
+    bool writing = false, stop = false;
+    std::thread* thread = nullptr;
+    size_t dropped = 0;
+    int fd = -1;
+};
+LogState* g_log = nullptr;
+
+template <typename F> struct LogWriteHook;
+template <typename R, typename N> struct LogWriteHook<R (*)(struct _reent*, void*, const char*, N)>
+{
+    static inline R (*original)(struct _reent*, void*, const char*, N) = nullptr;
+    static R Write(struct _reent*, void* cookie, const char* b, N n)
+    {
+        // (As newlib's own write: the stream's idea of its offset no longer holds.)
+        if (cookie) static_cast<FILE*>(cookie)->_flags &= ~__SOFF;
+        {
+            std::lock_guard<std::mutex> l(g_log->lock);
+            if (g_log->queue.size() + (size_t)n > (8u << 20)) g_log->dropped += (size_t)n; // (the card stuck: kept to 8 MB)
+            else g_log->queue.append(b, (size_t)n);
+        }
+        g_log->wake.notify_one();
+        return (R)n;
+    }
+};
+using StderrHook = LogWriteHook<decltype(stderr->_write)>;
+
+void LogWriteAll(const std::string& s)
+{
+    size_t at = 0;
+    while (at < s.size())
+    {
+        const ssize_t w = write(g_log->fd, s.data() + at, s.size() - at);
+        if (w <= 0) break;
+        at += (size_t)w;
+    }
+}
+
+void LogWriter()
+{
+    SwitchPlatform::BackgroundThread();
+    for (;;)
+    {
+        std::string batch;
+        size_t dropped = 0;
+        {
+            std::unique_lock<std::mutex> l(g_log->lock);
+            g_log->wake.wait(l, [] { return !g_log->queue.empty() || g_log->stop; });
+            if (g_log->queue.empty()) return; // (stopped, all written)
+            batch.swap(g_log->queue);
+            std::swap(dropped, g_log->dropped);
+            g_log->writing = true;
+        }
+        if (dropped) batch += "[log] " + std::to_string(dropped) + " bytes of messages lost: the SD card was too slow\n";
+        {
+            std::lock_guard<std::mutex> io(g_log->io);
+            LogWriteAll(batch);
+        }
+        {
+            std::lock_guard<std::mutex> l(g_log->lock);
+            g_log->writing = false;
+        }
+        g_log->empty.notify_all();
+    }
+}
+
+// Until what is queued is in the file (at most a few seconds: before the log is read back, and at exit).
+void LogDrain()
+{
+    std::unique_lock<std::mutex> l(g_log->lock);
+    g_log->empty.wait_for(l, std::chrono::seconds(3), [] { return g_log->queue.empty() && !g_log->writing; });
+}
+
+void LogHold(bool hold)
+{
+    if (hold) { LogDrain(); g_log->io.lock(); }
+    else g_log->io.unlock();
+}
+
+// At exit: everything queued written and the writer ended (the loader must not get the program back with a thread
+// of it still there: it stopped with an error), then stderr back to writing the file itself, for the lines that come
+// while the program ends.
+void LogStop()
+{
+    fflush(stderr);
+    LogDrain();
+    {
+        std::lock_guard<std::mutex> l(g_log->lock);
+        g_log->stop = true;
+    }
+    g_log->wake.notify_all();
+    if (g_log->thread && g_log->thread->joinable()) g_log->thread->join();
+    std::lock_guard<std::mutex> io(g_log->io);
+    std::string rest;
+    {
+        std::lock_guard<std::mutex> l(g_log->lock);
+        rest.swap(g_log->queue);
+    }
+    LogWriteAll(rest);
+    Diagnostics::LogHold = nullptr;
+    stderr->_write = StderrHook::original;
+}
+
+void StartLogWriter()
+{
+    const int fd = fileno(stderr);
+    if (fd < 0 || !stderr->_write) return;
+    g_log = new LogState;
+    g_log->fd = fd;
+    StderrHook::original = stderr->_write;
+    stderr->_write = StderrHook::Write;
+    Diagnostics::LogHold = LogHold;
+    g_log->thread = new std::thread(LogWriter); // (joined by LogStop at exit; libnx cannot detach a thread, detach() throws)
+    atexit(LogStop);
+}
+}
 #ifdef SSR_UPDATER
 #include "updater.h"
 #include "cover_art.h"
@@ -1811,6 +1944,7 @@ bool Start(int& argc, char**& argv)
         if (!freopen(logPath.c_str(), "w", stderr)) freopen("game.log", "w+", stderr);
     Diagnostics::SetLogPath(logPath);
     setvbuf(stderr, nullptr, _IOLBF, 0);
+    StartLogWriter();
     setenv("SSR_PERF", "1", 0);
     fprintf(stderr, "[switch] started from %s\n", argc > 0 && argv[0] ? argv[0] : "?");
     fputs(testNotes.c_str(), stderr);

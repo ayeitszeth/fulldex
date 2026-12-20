@@ -82,10 +82,19 @@ inline std::string TailLines(const std::string& text, int lines)
 // Reads the last `lines` lines from an already-open read/write FILE* (e.g. stderr on the
 // Switch, where Horizon OS locks a file open for writing against a second open), leaving
 // the stream positioned at the end for further writes (#352).
+// (A platform whose log is written by a thread of its own (the Switch) sets this: true, everything
+// queued written and the writer held off; false, let go. Reading moves the file's position.)
+inline void (*LogHold)(bool hold) = nullptr;
+
 inline std::string TailStream(FILE* f, int lines, std::size_t maxBytes = 96 * 1024)
 {
     if (!f || lines <= 0) return {};
     std::fflush(f);
+    struct Held
+    {
+        Held() { if (LogHold) LogHold(true); }
+        ~Held() { if (LogHold) LogHold(false); }
+    } held;
     if (std::fseek(f, 0, SEEK_END) != 0) return {};
     const long size = std::ftell(f);
     if (size <= 0) return {};
