@@ -1,4 +1,4 @@
 # The pocket-native commit every 3DS engine piece of this FullDex is built from (tools/3ds/build_engine.sh):
 # the PC programs in 3ds/program, the Switch and Android libraries, and the FullDex Builder kits.
 # tools/pc/build_all.sh refuses a 3ds/program folder whose engine-commit.txt says otherwise.
-46b5d89da1149b590c257e33573567bc9402e63c engine-194: c8e38ff (release-1.9.2 + #387) + 20-native-tools (Pokemon tile, 2x5 menu) + sun-moon + 20-usum-camera-quit (Ultra Sun/Moon free camera and render distance, quit fixed) + android-3ds-fixes + pause-overlay-fill + fast forward three frames in six (Ultra Sun and Moon black; the Switch too)
+c79cd5bd383451edd189d8e37089a4a1eb93275b engine-194: c8e38ff (release-1.9.2 + #387) + 20-native-tools (Pokemon tile, 2x5 menu) + sun-moon + 20-usum-camera-quit (Ultra Sun/Moon free camera and render distance, quit fixed) + android-3ds-fixes + pause-overlay-fill + fast forward three frames in six (Ultra Sun and Moon black; the Switch too) + 194-resume-save-mark (RESUME ON START only with the same save)
