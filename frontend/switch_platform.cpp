@@ -2311,6 +2311,14 @@ void JoinThread()
     threadClose(&g_emuThread);
 }
 
+void BackgroundThread()
+{
+    // (A std::thread starts at the emulator's priority, on its core: there it could keep the emulator from
+    // running while it copied a 19 MB state into the SD card's buffers, the game stopping for up to 0.7 s.)
+    svcSetThreadPriority(CUR_THREAD_HANDLE, 0x3B);
+    svcSetThreadCoreMask(CUR_THREAD_HANDLE, 1, (1 << 1) | (1 << 2));
+}
+
 void MoveMainThread()
 {
     const Result rc = svcSetThreadCoreMask(CUR_THREAD_HANDLE, 2, 1 << 2);

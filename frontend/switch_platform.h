@@ -38,6 +38,9 @@ std::string Status();
 bool StartThread(void (*entry)(void*), void* arg);
 void JoinThread();
 void MoveMainThread();
+// The thread calling it steps aside for the game: the lowest priority FullDex uses, on cores 1 and 2 only (the
+// emulator's is 0). For a thread doing slow work beside the game, as the automatic state's file being written.
+void BackgroundThread();
 
 // Called last: the next start (the game list again, or the next test run).
 // Fast forward on the Switch (GitHub #227): the processor at 1785 MHz while it is on, the clock

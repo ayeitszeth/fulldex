@@ -10844,6 +10844,7 @@ int main(int argc, char** argv)
             say("AUTO STATE FAILED - PREVIOUS STATE KEPT");
         }
         if (!autoStateAllowed || !cfg.autoState || autoStateBlocked || !frame) return;
+        const uint32_t takeStart = SDL_GetTicks();
         auto blob = std::make_shared<std::vector<uint8_t>>();
         {
             Savestate st;
@@ -10859,7 +10860,9 @@ int main(int argc, char** argv)
         if (const u8* cur = nds->GetNDSSave(); cur && nds->GetNDSSaveLength()) mark = saveMark(cur, nds->GetNDSSaveLength());
         autoStateTimer.Saved(SDL_GetTicks());
         const uint32_t at = frame;
-        auto write = [path = autoStatePath, markPath = autoStateSaveMark, blob, mark, at]() {
+        const uint32_t takeMs = SDL_GetTicks() - takeStart; // (the game waits for this part; not for the file)
+        auto write = [path = autoStatePath, markPath = autoStateSaveMark, blob, mark, at, takeMs]() {
+            const uint32_t writeStart = SDL_GetTicks();
             const bool saved = !blob->empty() && StateSlots::Save(path, [&](const std::string& temporary) {
                 FILE* f = fopen(temporary.c_str(), "wb");
                 if (!f) return false;
@@ -10868,12 +10871,18 @@ int main(int argc, char** argv)
             });
             if (saved && !mark.empty())
                 if (FILE* mf = fopen(markPath.c_str(), "wb")) { fputs((mark + "\n").c_str(), mf); fclose(mf); }
-            fprintf(stderr, "[auto-state] %s frame=%u\n", saved ? "saved" : "failed; prior state kept", at);
+            fprintf(stderr, "[auto-state] %s frame=%u (taken in %u ms, written in %u ms)\n", saved ? "saved" : "failed; prior state kept", at,
+                takeMs, SDL_GetTicks() - writeStart);
             return saved;
         };
         if (background)
         {
-            autoStateWriter.t = std::thread([write]() { if (!write()) AutoState::Background().failed = 1; });
+            autoStateWriter.t = std::thread([write]() {
+#ifdef __SWITCH__
+                SwitchPlatform::BackgroundThread(); // (off the emulator's core, below it: no hitch while it writes)
+#endif
+                if (!write()) AutoState::Background().failed = 1;
+            });
             return;
         }
         if (!write())
