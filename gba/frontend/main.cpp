@@ -8052,7 +8052,7 @@ struct App
             if (l.what == "mmove" && down)
             {
                 // "mmove FRAME X,Y": the mouse moved to X, Y (0 to 1 across the window) with the left button held,
-                // as in a drag (after a "click" whose HOLD lasts past it)
+                // as in a drag (after a "click" whose HOLD lasts past it; "mup" lets go where the drag ends)
                 int ww = 0, wh = 0;
                 float x = 0, y = 0;
                 SDL_GetWindowSize(win, &ww, &wh);
@@ -8062,6 +8062,22 @@ struct App
                 e.motion.state = SDL_BUTTON_LMASK;
                 e.motion.x = int(x * ww);
                 e.motion.y = int(y * wh);
+                SDL_PushEvent(&e);
+                l.done++;
+            }
+            if (l.what == "mup" && down)
+            {
+                // "mup FRAME X,Y": the left button let go at X, Y (the end of a drag: give the "click" a HOLD past it)
+                int ww = 0, wh = 0;
+                float x = 0, y = 0;
+                SDL_GetWindowSize(win, &ww, &wh);
+                sscanf(l.arg.c_str(), "%f,%f", &x, &y);
+                SDL_Event e{};
+                e.type = SDL_MOUSEBUTTONUP;
+                e.button.button = SDL_BUTTON_LEFT;
+                e.button.state = SDL_RELEASED;
+                e.button.x = int(x * ww);
+                e.button.y = int(y * wh);
                 SDL_PushEvent(&e);
                 l.done++;
             }
