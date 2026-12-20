@@ -8049,6 +8049,22 @@ struct App
                 SDL_PushEvent(&e);
                 l.done++;
             }
+            if (l.what == "mmove" && down)
+            {
+                // "mmove FRAME X,Y": the mouse moved to X, Y (0 to 1 across the window) with the left button held,
+                // as in a drag (after a "click" whose HOLD lasts past it)
+                int ww = 0, wh = 0;
+                float x = 0, y = 0;
+                SDL_GetWindowSize(win, &ww, &wh);
+                sscanf(l.arg.c_str(), "%f,%f", &x, &y);
+                SDL_Event e{};
+                e.type = SDL_MOUSEMOTION;
+                e.motion.state = SDL_BUTTON_LMASK;
+                e.motion.x = int(x * ww);
+                e.motion.y = int(y * wh);
+                SDL_PushEvent(&e);
+                l.done++;
+            }
             if (l.what == "touch" && (down || up))
             {
                 // "touch FRAME X,Y [HOLD]": a finger at X, Y (0 to 1 across the window)
