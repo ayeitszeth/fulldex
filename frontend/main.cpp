@@ -7858,6 +7858,7 @@ int main(int argc, char** argv)
     int capturePending = -1;
     int resAtOpen = -1; // (3D RESOLUTION as the menu opened: the setting the paused picture was drawn at)
     uint32_t captureUntil = 0;
+    uint32_t capturePromptTap = 0; // (when a tap last answered the prompt: the rest of that tap goes no further)
     bool captureReleased = false;
     bool navHoldOff = false; // (the button just given: ignored by the menu until let go)
     PadState physPad, prevPhysPad; // the controller as it is, before RemapPad
@@ -12760,7 +12761,9 @@ int main(int argc, char** argv)
             auto menuTap = [&](float fx, float fy) {
                 if(menuPage==PAGE_CMAP){if(areaPic.Ready()&&fx>=cmapBox[0]&&fy>=cmapBox[1]&&fx<cmapBox[0]+cmapBox[2]&&fy<cmapBox[1]+cmapBox[3])cmapRegion=!cmapRegion;else nav.back=true;return;}
                 // (CONTROLS choosing a key or button: only the prompt's CANCEL and CLEAR BINDING.)
-                if(menuPage==PAGE_KEYS&&capturing>=0){const int b=SettingsArt::PromptHit((int)fx,(int)fy);if(b==0)captureEnd();else if(b==1)captureClear();return;}
+                if(menuPage==PAGE_KEYS&&capturing>=0){const int b=SettingsArt::PromptHit((int)fx,(int)fy);if(b==0)captureEnd();else if(b==1)captureClear();capturePromptTap=SDL_GetTicks();return;}
+                // (A tap that closed the prompt: its lifting is not a tap on the row under it, which would wait for a button again.)
+                if(menuPage==PAGE_KEYS&&SDL_GetTicks()-capturePromptTap<600)return;
                 menu.Tap((int)fx,(int)fy,nav,sliderTap);
             };
             while (SDL_PollEvent(&ev))
