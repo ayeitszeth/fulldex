@@ -44,7 +44,16 @@
 - **The C-Gear no longer breaks one screen** (Black 2, White 2, Boundless Black 2). With the C-Gear on, the X menu, battles and the rest stayed hidden until it was turned off and the game started again. Its turn on and turn off questions, answered by touch, now show on screen too.
 - **Game Boy hacks are listed.** Crystal Legacy and other Game Boy hacks show as their own games, marked Game Boy, instead of being left out or shown as the game they were made from. Red, Blue, Yellow, Gold, Silver and Crystal no longer show under Romhacks as well.
 - **GBA soft reset from a controller.** A + B + Start + Select now reaches the game; Start and Select together were always taken for the pause menu.
-- **Auto Save State no longer pauses the game** each time it writes. The Switch stopped for about a second every few minutes in Boundless Black 2.
+- **Auto Save State no longer pauses the game** each time it writes. The Switch stopped for about a second every few minutes in Boundless Black 2, and later still for up to a second now and then while the save was written: FullDex's log waited on the SD card meanwhile. The log is now written by itself in the background, and an 11 minute Boundless Black 2 run had no stall at a save.
+- **iPhone and iPad: a second game after Quit Game starts.** HeartGold then Platinum, or SoulSilver after Platinum, closed the app as the second game started. The last game's touch and dressing-up settings, achievements session and Companion data no longer carry over to the next.
+- **Ruby, Sapphire, Emerald and Monomyth: walking into the next map draws it right in widescreen.** From Route 104 into Petalburg City (and wherever two maps with different tiles meet), the wide part of the view kept the old map's tiles. The whole wide view is now drawn again as you cross.
+- **GBA games: a widescreen Auto Save State taken indoors resumes.** One made in a room narrower than the screen (a Pokemon Center) was thrown away with a MADE WITHOUT WIDESCREEN message.
+- **Ultra Sun and Ultra Moon on the Switch: the picture stays while you fast forward.** Holding fast forward turned the screen black until you let go.
+- **3DS games: a save you bring in is the one that plays.** With RESUME ON START on, a save put in by Import Save, Restore A Backup or cloud saves was passed over for the game's last Auto Save State, and the game's next save wrote over it. The game now starts from the save when it has changed since that state was kept.
+- **Import Save: a GBA save from My Boy! or VBA works.** Their saves carry the clock after the game's 128 KB; the extra bytes are left off now, where before the game started a new game.
+- **GBA pause menu: the settings scroll with a mouse.** Drag the list or use the wheel, as a finger does on a phone (Emerald's long settings could not be scrolled on a PC).
+- **Keys and Buttons: tap an action to change it.** On a phone a tap only chose the row, so changing a button needed a keyboard or controller to start it.
+- **3DS games on a phone: back from a game, its STARTING message goes.** It stayed on the game list until the next tap.
 - **Switch: the game list with a single ROM.** With one ROM FullDex started it at once, and Quit Game left FullDex.
 - **Android: a home screen shortcut to a 3DS game** opens it instead of crashing.
 - **Export Save** says when the save is still empty, instead of exporting a blank file.
