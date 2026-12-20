@@ -5,6 +5,7 @@
 // white screen. A synthetic ROM (zeros under an Emerald header, no game data) stands for such a hack.
 #include "games.h"
 #include <cassert>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 
@@ -29,7 +30,8 @@ int main()
         assert(g.patch.rfind(gb, 0) != 0);
     assert(!g.known);
 
-    // Lists from 1.9.2 and 1.9.3 (format 6) that kept "gold" for a hack are looked at again.
-    assert(gbaw::Games::ScanCacheVersion().rfind("7-", 0) == 0);
+    // Lists from 1.9.2 and 1.9.3 (format 6) that kept "gold" for a hack are looked at again: any format
+    // from 7 on (8: hacks told by their contents).
+    assert(atoi(gbaw::Games::ScanCacheVersion().c_str()) >= 7);
     return 0;
 }
