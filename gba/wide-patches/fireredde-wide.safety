@@ -86,4 +86,4 @@ same 03C6634 8 3943DDBE gFogDiagonalSpriteSheet
 same 03C6650 18 52402C66 sFogDiagonalSpriteTemplate
 same 03C6688 18 E693327E sSandstormSpriteTemplate
 same 03C66A0 8 6CA2C152 sSandstormSpriteSheet
-free 0F00000 1C88
+free 0F00000 1E28
