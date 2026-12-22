@@ -98,6 +98,13 @@ struct Element
     int holeCount = 0;
     int holes[2][4] = {};
     bool wideOnly = false;
+    bool snapHorizontalEdges = false;
+
+    int OutputWidth(float x, float scaleX) const
+    {
+        const float width = sw * scaleX;
+        return snapHorizontalEdges ? MergedPixel(x + width) - MergedPixel(x) : (int)(width + 0.5f);
+    }
 
     // Whether source pixel (x, y) is left out by the cut corner or a hole.
     bool Skips(int x, int y) const
@@ -411,6 +418,9 @@ struct MergedView
     float originX;    // output position of base pixel (0, 0)
     float originY;
     float width;      // width of the whole view in base pixels (256 when the output is 4:3 or narrower)
+
+    int ScreenLeft() const { return MergedPixel(originX); }
+    int ScreenRight() const { return ScreenLeft() + (int)(256 * unit + 0.5f); }
 };
 
 // ASPECT RATIO: the widest the view may be, width / height (0: the output's own shape). A
@@ -1834,9 +1844,11 @@ inline void MergedCompose(const Scene& scene, const ScreenImage screens[2], int 
         if (!useWide || wide->centerOnly) p.el.holeCount = 0;
         p.s = v.unit * p.el.scale;
         p.sx = p.s * p.el.stretchX;
-        p.x0 = MergedPixel(v.originX + p.el.dx * v.unit);
+        const float x = v.originX + p.el.dx * v.unit;
+        p.x0 = MergedPixel(x);
         p.y0 = MergedPixel(v.originY + p.el.dy * v.unit);
-        p.w = (int)(p.el.sw * p.sx + 0.5f);
+        p.w = p.el.OutputWidth(x, p.sx);
+        if (p.el.snapHorizontalEdges && p.w > 0) p.sx = (float)p.w / p.el.sw;
         p.h = (int)(p.el.sh * p.s + 0.5f);
         p.border = 0;
         if (p.el.border)
@@ -2053,7 +2065,7 @@ inline void MergedCompose(const Scene& scene, const ScreenImage screens[2], int 
                         const bool blank = rowBlank[sy];
                         if (blank) std::fill(dst + wx0, dst + wx1, 0xFF000000);
                         if (wide->centerOnly) continue;
-                        const int left = (int)v.originX, right = (int)(v.originX + 256 * v.unit);
+                        const int left = v.ScreenLeft(), right = v.ScreenRight();
                         for (int side = 0; side < 2; side++)
                         {
                             const EdgeContinuation& c = rowEdge[side][sy];
