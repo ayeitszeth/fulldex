@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
 """Finds frame drops in a play session and says what each one was.
 
-    hitch.py play --build <ssrecomp> --funcs <IREO.txt>   back up the saves, play, then report (Mac)
-    hitch.py report <session folder>                      the report again
+    hitch.py attach <session folder> <pid>   follow a running game, then report (Mac)
+    hitch.py report <session folder>         the report again
     hitch.py selftest
 
 It reads what the program already writes: --timing's line per frame and game.log's events.
+tools/hitch/install_mac.sh builds the app with attach started at each launch.
 """
 import argparse
 import csv
-import datetime
 import os
 import re
+import shutil
 import statistics
 import subprocess
 import sys
@@ -20,7 +21,7 @@ from collections import defaultdict, deque
 from pathlib import Path
 
 SUPPORT = Path.home() / 'Library/Application Support/Pokemon DS Widescreen'
-SESSIONS = Path.home() / 'Library/Logs/Fulldex Hitches'
+KEEP_BACKUPS = 10
 PHASES = ('input', 'emulate', 'scene', 'compose', 'present', 'wait')
 WARMUP = 120        # frames after the start that are loading, not play
 EVENT = re.compile(r'^\[(auto-state|battle-retry|undo-turn)\] (?:writing|saved|kept) frame=(\d+)')
@@ -149,71 +150,76 @@ def report(session):
     return '\n'.join(out)
 
 
-def watch(proc, session):
-    """While the game runs: a stack sample when it stays slow, at most one a minute."""
-    seen, recent, last, tail, taken = defaultdict(list), deque(maxlen=30), None, '', -60.0
-    path = session / 'frames.csv'
-    while proc.poll() is None and not path.exists():
-        time.sleep(0.2)
-    if not path.exists():
-        return
-    with open(path) as f:
-        while proc.poll() is None:
-            time.sleep(0.5)
-            tail += f.read()
-            *lines, tail = tail.split('\n')
-            for line in lines:
-                try:
-                    frame, total = line.split(',')[:2]
-                    frame, total = int(frame), float(total)
-                except ValueError:
-                    continue
-                step, last = frame - (last if last is not None else frame), frame
-                if not 0 < step <= 16:
-                    recent.clear()
-                    continue
-                times = seen[step]
-                if len(times) < 3600:
-                    times.append(total)
-                recent.append((step, total))
-            if len(recent) == 30 and time.monotonic() - taken > 60:
-                ratio = [t / statistics.median(seen[s]) for s, t in recent if len(seen[s]) > 300]
-                if len(ratio) > 20 and statistics.median(ratio) > 1.2:
-                    taken = time.monotonic()
-                    name = session / f'slow-{last}.txt'
-                    subprocess.run(['sample', str(proc.pid), '2', '-file', str(name)], capture_output=True)
-                    busy = subprocess.run(['ps', '-Aro', 'pcpu,comm'], capture_output=True, text=True).stdout
-                    with open(name, 'a') as o:
-                        o.write('\n\nBusiest programs:\n' + '\n'.join(busy.split('\n')[:9]) + '\n')
+class Tail:
+    """What is added to a file, copied to another: the game starts its files afresh for each game chosen."""
+    def __init__(self, path, copy):
+        self.path, self.out, self.f, self.inode = path, open(copy, 'a'), None, None
 
-
-def play(args):
-    if subprocess.run(['pgrep', '-x', 'pokemon-ds-wide|ssrecomp'], capture_output=True).returncode == 0:
-        sys.exit('Fulldex is already running. Save and quit it first: two copies would write the same save.')
-    rom = Path(args.rom)
-    for p in (rom, Path(args.build), Path(args.funcs), SUPPORT / 'saves' / args.save):
-        if not p.is_file():
-            sys.exit(f'Not found: {p}')
-    session = SESSIONS / datetime.datetime.now().strftime('%Y-%m-%d %H.%M.%S')
-    backup = session / 'backup'
-    backup.mkdir(parents=True)
-    for name in ('saves', 'states', 'settings.cfg'):  # (-c: a clone, which takes no space)
-        if (SUPPORT / name).exists():
-            subprocess.run(['cp', '-cR', str(SUPPORT / name), str(backup)], check=True)
-    (session / 'build.txt').write_text(f'{Path(args.build).resolve()}\n')
-    print(f'Saves backed up in {backup}\nPlay as usual; quit the game for the report.', flush=True)
-    cmd = [args.build, str(rom), '--save', str(SUPPORT / 'saves' / args.save), '--config', str(SUPPORT / 'settings.cfg'),
-           '--cloud-dir', str(SUPPORT / 'settings'), '--states', str(SUPPORT / 'states'),
-           '--cheats', str(SUPPORT / 'cheats'), '--rom-hack', '--jit', '--funcs', args.funcs,
-           '--timing', str(session / 'frames.csv')]
-    with open(session / 'game.log', 'w') as log:
-        proc = subprocess.Popen(cmd, stderr=log, stdout=log, env=dict(os.environ, SSR_INTERP_LOG='1'))
+    def read(self):
         try:
-            watch(proc, session)
-        finally:
-            code = proc.wait()
-    if code:
-        print(f'The game ended with code {code}: see {session / "game.log"}')
+            now = os.stat(self.path)
+        except FileNotFoundError:
+            return ''
+        text = ''
+        if self.f and (now.st_ino != self.inode or now.st_size < self.f.tell()):
+            text = self.f.read()
+            self.f.close()
+            self.f = None
+        if not self.f:
+            self.f, self.inode = open(self.path, errors='replace'), now.st_ino
+        text += self.f.read()
+        self.out.write(text)
+        self.out.flush()
+        return text
+
+
+def running(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+
+
+def attach(session, pid):
+    """Until the game ends: its files kept, and a stack sample when it stays slow, at most one a minute."""
+    os.setsid()  # (not ended with the app)
+    for old in sorted(session.parent.glob('*/backup'))[:-KEEP_BACKUPS]:
+        shutil.rmtree(old)
+    frames = Tail(session / 'live.csv', session / 'frames.csv')
+    log = Tail(SUPPORT / 'game.log', session / 'game.log')
+    seen, recent, last, tail, taken = defaultdict(list), deque(maxlen=30), None, '', -60.0
+    alive = True
+    while alive:
+        time.sleep(0.5)
+        alive = running(pid)  # (before reading: what was written last is read too)
+        log.read()
+        tail += frames.read()
+        *lines, tail = tail.split('\n')
+        for line in lines:
+            try:
+                frame, total = line.split(',')[:2]
+                frame, total = int(frame), float(total)
+            except ValueError:
+                continue
+            step, last = frame - (last if last is not None else frame), frame
+            if not 0 < step <= 16:
+                recent.clear()
+                continue
+            times = seen[step]
+            if len(times) < 3600:
+                times.append(total)
+            recent.append((step, total))
+        if alive and len(recent) == 30 and time.monotonic() - taken > 60:
+            ratio = [t / statistics.median(seen[s]) for s, t in recent if len(seen[s]) > 300]
+            if len(ratio) > 20 and statistics.median(ratio) > 1.2:
+                taken = time.monotonic()
+                name = session / f'slow-{last}.txt'
+                subprocess.run(['sample', str(pid), '2', '-file', str(name)], capture_output=True)
+                busy = subprocess.run(['ps', '-Aro', 'pcpu,comm'], capture_output=True, text=True).stdout
+                with open(name, 'a') as o:
+                    o.write('\n\nBusiest programs:\n' + '\n'.join(busy.split('\n')[:9]) + '\n')
+    (session / 'live.csv').unlink(missing_ok=True)
     finish(session)
 
 
@@ -253,16 +259,14 @@ def selftest():
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest='cmd', required=True)
-    p = sub.add_parser('play')
-    p.add_argument('--build', required=True)
-    p.add_argument('--funcs', required=True)
-    p.add_argument('--rom', default=str(SUPPORT / 'roms/Boundless Black 2 v1.1.0.nds'))
-    p.add_argument('--save', default='boundless-black2.sav')
+    p = sub.add_parser('attach')
+    p.add_argument('session', type=Path)
+    p.add_argument('pid', type=int)
     sub.add_parser('report').add_argument('session', type=Path)
     sub.add_parser('selftest')
     args = ap.parse_args()
-    if args.cmd == 'play':
-        play(args)
+    if args.cmd == 'attach':
+        attach(args.session, args.pid)
     elif args.cmd == 'report':
         finish(args.session)
     else:
