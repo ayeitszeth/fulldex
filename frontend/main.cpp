@@ -7040,6 +7040,7 @@ int main(int argc, char** argv)
     std::vector<uint32_t> mergedImage;
     SDL_Texture* mergedTex = nullptr;
     GpuCompositor* gpuCompose = nullptr;
+    GpuCompositor* extraGpuCompose = nullptr;
     BattleWide battleWide;
     const bool cpuCompose = getenv("SSR_CPU_COMPOSE") != nullptr;
     int mergedTexW = 0, mergedTexH = 0;
@@ -12181,12 +12182,13 @@ int main(int argc, char** argv)
             // uses the compositor of the headless tests instead, for comparing the two.
             if (!cpuCompose)
             {
-                if (!gpuCompose)
+                auto*& compositor = extra ? extraGpuCompose : gpuCompose;
+                if (!compositor)
                 {
-                    gpuCompose = new GpuCompositor(renderer);
-                    gpuCompose->Profile = SsrProf::On || perfOn;
+                    compositor = new GpuCompositor(renderer);
+                    compositor->Profile = SsrProf::On || perfOn;
                 }
-                gpuCompose->Draw(j.scene, j.screens, j.outW, j.outH, cfg.smooth, &j.wide);
+                compositor->Draw(j.scene, j.screens, j.outW, j.outH, cfg.smooth, &j.wide);
                 // (ASPECT RATIO: black beside the view.)
                 int ax0, ax1;
                 MergedViewColumns(j.outW, j.outH, ax0, ax1);
@@ -12440,6 +12442,17 @@ int main(int argc, char** argv)
             touchPad.Draw(renderer, held, menuHeld);
         }
     };
+    auto prepareBattleExtra = [&](const DrawJob& job, WideImage& out) {
+        if (job.scene.besideBg)
+        {
+            static std::vector<uint32_t> pixels;
+            if (Bw2WideBg::Build(*nds, job.screens[0], out, MergedMakeView(job.outW, job.outH).width, pixels) !=
+                job.scene.besideBg)
+                return false;
+            out.pixels = pixels.data();
+        }
+        return true;
+    };
     auto presentFrame = [&](DrawJob& j, bool pace) {
         // (FAST FORWARD: the picture's work besides its frames, from the last picture handed over
         // to this one, before any wait. See ffPictureMs.)
@@ -12617,14 +12630,15 @@ int main(int argc, char** argv)
     };
     auto drawFrame = [&](DrawJob& j, bool pace = true) {
         const auto& wide = melonDS::Wide;
+        const uint64_t serial = j.scene.besideBg ? wide.FrontSerial : j.wide.serial;
         if (lastExtraSource && (!j.extraWide || lastExtraScene != j.scene.name ||
             lastExtraWidth != j.wide.w || lastExtraHeight != j.wide.h || lastExtraCenterOnly != j.wide.centerOnly))
         {
             melonDS::WideResetExtraFrames();
             lastExtraSource = 0;
         }
-        if (j.extraWide && lastExtraSource && j.wide.serial == lastExtraSource + 1 &&
-            wide.FrontExtra && wide.FrontExtraForSerial == j.wide.serial)
+        if (j.extraWide && lastExtraSource && serial == lastExtraSource + 1 &&
+            wide.FrontExtra && wide.FrontExtraForSerial == serial)
         {
             fps120Candidates++;
             const uint64_t start = SDL_GetPerformanceCounter();
@@ -12633,11 +12647,14 @@ int main(int argc, char** argv)
                 DS120Pacing::ExtraDeadline(nextTick, (uint64_t)(period * perfFreq), start,
                     extraComposeBudget, extraPresentBudget, perfFreq);
             bool submitted = false;
-            if (slot.submit)
+            WideImage intermediate = j.wide;
+            intermediate.pixels = wide.FrontExtra;
+            intermediate.serial = 0;
+            const bool prepared = slot.submit && prepareBattleExtra(j, intermediate);
+            if (prepared)
             {
                 const WideImage normal = j.wide;
-                j.wide.pixels = wide.FrontExtra;
-                j.wide.serial = 0;
+                j.wide = intermediate;
                 renderFrame(j, true);
                 j.wide = normal;
                 const uint64_t composed = SDL_GetPerformanceCounter();
@@ -12672,22 +12689,20 @@ int main(int argc, char** argv)
                     fps120Overruns++;
                 }
                 const uint64_t cost = composed - start;
-                if (cost < perfFreq / 125) extraComposeBudget = std::max(extraComposeBudget, cost);
+                extraComposeBudget = std::max(perfFreq / 1000,
+                    (extraComposeBudget * 3 + std::min(cost, perfFreq / 250)) / 4);
             }
             if (!submitted) fps120Late++;
         }
-        const uint64_t composeStart = j.extraWide ? SDL_GetPerformanceCounter() : 0;
         renderFrame(j);
-        if (composeStart)
+        if (j.extraWide)
         {
-            lastExtraSource = j.wide.serial;
+            lastExtraSource = serial;
             lastExtraScene = j.scene.name;
             lastExtraWidth = j.wide.w;
             lastExtraHeight = j.wide.h;
             lastExtraCenterOnly = j.wide.centerOnly;
-            const uint64_t cost = SDL_GetPerformanceCounter() - composeStart;
-            if (cost < perfFreq / 125)
-                extraComposeBudget = std::max(std::max(cost, perfFreq / 1000), extraComposeBudget * 97 / 100);
+            extraComposeBudget = std::max(perfFreq / 1000, extraComposeBudget * 95 / 100);
         }
         presentFrame(j, pace);
         if (fps120Diag) fps120Base++;
@@ -16078,6 +16093,7 @@ int main(int argc, char** argv)
             const bool enable = fps120DisplayReady && cfg.fps60 && normalSpeed && !menu.open && !paused &&
                 !fastRequested && cfg.slowDivisor <= 1 && !UseGpu3D && !UseDSGpu && !melonDS::WideGpuCurrent &&
                 merged && scene.wide && melonDS::Wide.Owner && liveWideForExtra();
+            melonDS::Wide.ExtraBattleFramesEnabled = enable && funcWatchOn && !pt.on && scene.name && !strcmp(scene.name, "battle");
             if (enable != melonDS::Wide.ExtraFramesEnabled)
             {
                 melonDS::WideResetExtraFrames();
@@ -19464,7 +19480,7 @@ int main(int argc, char** argv)
                 merged && scene.wide && !scene.narrow && !battleRenderLater && liveWideForExtra() &&
                 !wideImage.held && !wideImage.placed && !wideImage.liveOver && !wideImage.zcTex &&
                 !(wideImage.fadeMode && wideImage.fade) && wideImage.pixels &&
-                wideImage.pixels == melonDS::Wide.Front && wideImage.serial == melonDS::Wide.FrontSerial &&
+                (scene.besideBg || (wideImage.pixels == melonDS::Wide.Front && wideImage.serial == melonDS::Wide.FrontSerial)) &&
                 wideImage.w == melonDS::Wide.FrontW && wideImage.h == melonDS::Wide.FrontH;
             if (ahead)
             {
@@ -19810,6 +19826,7 @@ int main(int argc, char** argv)
     if (WideZc) { delete WideZc; WideZc = nullptr; }
 #endif
     if (gpuCompose) { gpuCompose->Reset(); delete gpuCompose; gpuCompose = nullptr; }
+    if (extraGpuCompose) { extraGpuCompose->Reset(); delete extraGpuCompose; extraGpuCompose = nullptr; }
     if (!WideGpuMarker.empty()) remove(WideGpuMarker.c_str());
     melonDS::Wide.Owner = nullptr;
 #ifdef SSR_GPU3D

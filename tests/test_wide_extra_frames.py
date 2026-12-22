@@ -79,10 +79,11 @@ int main()
     WideAccess::PendingPublish = true;
     WideAccess::ExtraPairVBlank = 12;
     WideAccess::ExtraMidpointDrawn = true;
+    WideAccess::ExtraMidpointOnly = true;
     WideResetExtraFrames();
     assert(Wide.Front[0] == 8 && !Wide.FrontExtra && !Wide.FrontExtraForSerial);
     assert(WideAccess::PendingPublish && !WideAccess::PendingExtra);
-    assert(!WideAccess::ExtraPairVBlank && !WideAccess::ExtraMidpointDrawn);
+    assert(!WideAccess::ExtraPairVBlank && !WideAccess::ExtraMidpointDrawn && !WideAccess::ExtraMidpointOnly);
     WideAccess::Publish();
     assert(Wide.Front[0] == 10 && !Wide.FrontExtra && !Wide.FrontExtraForSerial);
 }

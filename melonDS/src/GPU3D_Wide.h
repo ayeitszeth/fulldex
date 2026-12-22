@@ -49,6 +49,7 @@ struct WideState
     u64 FrontSerial = 0;      // changes whenever Front does
     bool FrontTransparentRear = false; // this GPU frame's rear plane started clear
     bool ExtraFramesEnabled = false;
+    bool ExtraBattleFramesEnabled = false;
     const u32* FrontExtra = nullptr;
     u64 FrontExtraForSerial = 0;
 };

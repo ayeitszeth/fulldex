@@ -113,17 +113,18 @@ int main() {
 #include "ds120_pacing.h"
 #include <cassert>
 #include <cstdio>
+#include <cstring>
 #include <string_view>
 #include <vector>
 
 struct WideImage { const uint32_t* pixels; uint64_t serial; int w, h; bool centerOnly = false; };
-struct Scene { const char* name = "field"; bool wide = true; };
+struct Scene { const char* name = "field"; bool wide = true; uint8_t besideBg = 0; };
 struct DrawJob { Scene scene; WideImage wide; bool extraWide = false, wantShot = false; };
 namespace melonDS {
     struct {
-        bool ExtraFramesEnabled = false;
+        bool ExtraFramesEnabled = false, ExtraBattleFramesEnabled = false;
         const uint32_t* FrontExtra = nullptr;
-        uint64_t FrontExtraForSerial = 0;
+        uint64_t FrontExtraForSerial = 0, FrontSerial = 0;
         bool Owner = true;
     } Wide;
     bool WideGpuCurrent = false;
@@ -146,7 +147,7 @@ static void SDL_RenderPresent(void*) {
     }
 }
 
-static void Run(int hz) {
+static void Run(int hz, bool battle = false) {
     clockNow = 1000000;
     bool syncToDisplay = false, swapPaced = false, pipelined = false, perfOn = false;
     int swapQuick = 0, swapSlow = 0, swapShort = 0;
@@ -173,11 +174,16 @@ static void Run(int hz) {
     struct { bool open = false; } menu;
     struct { bool fps60 = true; int slowDivisor = 1; } cfg;
     Scene scene;
+    if (battle) { scene.name = "battle"; scene.besideBg = 8; }
+    const bool funcWatchOn = true;
+    const struct { bool on = false; } pt;
+    bool extraPrepared = true;
+    const auto prepareBattleExtra = [&](const DrawJob&, WideImage&) { return extraPrepared; };
     const uint32_t regular = 0, additional = 1;
     const auto renderFrame = [&](DrawJob& job, bool isExtra = false) {
         extraDrawn = isExtra;
         assert(job.wide.pixels == (isExtra ? &additional : &regular));
-        assert((job.wide.serial == 0) == isExtra);
+        assert((job.wide.serial == 0) == (isExtra || battle));
         clockNow += 1200;
     };
     DRAW_LAMBDAS
@@ -194,16 +200,19 @@ static void Run(int hz) {
         enableExtraFrames(!paused && !fastRequested);
         const bool usable = hz >= 119 && !paused && !fastRequested && live && cfg.fps60 && !menu.open;
         assert(melonDS::Wide.ExtraFramesEnabled == usable);
+        assert(melonDS::Wide.ExtraBattleFramesEnabled == (usable && battle));
+        melonDS::Wide.FrontSerial = tick + 1;
+        extraPrepared = !battle || tick != 11;
         melonDS::Wide.FrontExtra = usable ? &additional : nullptr;
         melonDS::Wide.FrontExtraForSerial = tick == 16 ? tick : tick + 1;
-        DrawJob job {scene, {&regular, tick + 1, tick < 37 ? 960 : 1200, 720}, usable};
+        DrawJob job {scene, {&regular, battle ? 0 : tick + 1, tick < 37 ? 960 : 1200, 720}, usable};
         clockNow += tick == 18 ? 24000 : 4200;
         drawFrame(job);
         if (extraAt)
             assert(extraAt >= deadline - 8358 && extraAt < deadline - 7000);
-        assert(job.wide.pixels == &regular && job.wide.serial == tick + 1);
+        assert(job.wide.pixels == &regular && job.wide.serial == (battle ? 0 : tick + 1));
         const bool expectedExtra = hz >= 119 &&
-            (tick == 1 || tick == 2 || tick == 5 || tick == 8 || tick == 11 ||
+            (tick == 1 || tick == 2 || tick == 5 || tick == 8 || (tick == 11 && !battle) ||
              tick == 17 || tick == 20 || tick == 36 || tick == 38 || tick == 39);
         assert((extraAt != 0) == expectedExtra);
         if (tick != 18 && (tick != 20 || hz < 119))
@@ -218,6 +227,7 @@ int main() {
     Run(60);
     Run(119);
     Run(120);
+    Run(120, true);
 }
 '''
         with tempfile.TemporaryDirectory() as folder:
