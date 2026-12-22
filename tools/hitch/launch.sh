@@ -10,6 +10,6 @@ if mkdir -p "$SESSION/backup"; then
     # (SSR_TEST_ARGS is split at spaces: none in this path, unless the home folder has one.)
     case "$SESSION" in *" "*) ;; *) export SSR_TEST_ARGS="--timing $SESSION/live.csv" ;; esac
     export SSR_INTERP_LOG=1
-    /usr/bin/python3 "$HERE/../Resources/hitch.py" attach "$SESSION" $$ </dev/null >"$SESSION/reporter.log" 2>&1 &
+    /usr/bin/python3 "$HERE/hitch.py" attach "$SESSION" $$ </dev/null >"$SESSION/reporter.log" 2>&1 &
 fi
-exec "$HERE/pokemon-ds-wide" "$@"
+exec "$HERE/../MacOS/pokemon-ds-wide" "$@"

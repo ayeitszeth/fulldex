@@ -34,12 +34,12 @@ if pgrep -x pokemon-ds-wide >/dev/null; then echo "Built. Quit Fulldex, then run
 C="$APP/Contents"
 rm -f "$C/MacOS/pokemon-ds-wide"
 cp "$OUT/build/ssrecomp" "$C/MacOS/pokemon-ds-wide"
-cp tools/hitch/launch.sh "$C/MacOS/fulldex-hitch"
-chmod +x "$C/MacOS/fulldex-hitch"
+rm -f "$C/MacOS/fulldex-hitch"
+clang -arch "$(uname -m)" -Os -Wall tools/hitch/start.c -o "$C/MacOS/fulldex-hitch"
+cp tools/hitch/launch.sh "$C/Resources/launch.sh"
 cp tools/hitch/hitch.py "$C/Resources/hitch.py"
 cp "$OUT/IREO.txt" "$C/Resources/data/funcs/IREO.txt"
 plutil -replace CFBundleExecutable -string fulldex-hitch "$C/Info.plist"
-plutil -replace LSRequiresNativeExecution -bool YES "$C/Info.plist" # (a script starts it: never under Rosetta)
 codesign --force --deep --sign - "$APP" 2>/dev/null
 codesign --verify --deep --strict "$APP"
 echo "Installed $(git log -1 --format='%h %s') in $APP"
