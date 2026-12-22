@@ -15034,9 +15034,8 @@ int main(int argc, char** argv)
         // (Fast forward's window of DS frames, counted as they run: a frame a picture holds is
         // counted then, because a direction's tap and Free Flight can lower the speed after the
         // count here chose it.)
-        static int paceFrames = 0;
-        static bool paceOn = false;
-        paceOn = false;
+        static FastForwardWindow paceWindow;
+        const bool paceWasOn = paceWindow.Next(perfNow());
         if (!paused && ((fastRequested && (!cfg.smartFast || ((pokeActions.Flags() & PK_NDS_FIELD_SCREEN) && !(pokeActions.Flags() & (PK_NDS_FIELD_LOCKED|PK_NDS_FIELD_TEXT))) || ((pokeActions.Flags() & PK_NDS_FIELD_BATTLE) && !(pokeActions.Flags() & PK_NDS_FIELD_BATTLE_INPUT)) || (!pokeActions.Supported() && (ffInBattle || lastFieldForSpeed)))) || busyFast))
         {
             const int target = std::max(2, cfg.fastSpeed);
@@ -15063,7 +15062,7 @@ int main(int argc, char** argv)
                 // slower than the speed set, never over two. A fresh start begins at one, and the
                 // speed set's frames in the first picture.)
                 static int paceRefresh = 1, paceTarget = 0, paceCount = 0;
-                static double paceAt = 0, paceSeen = 0, paceLast = 0, pacePicMean = 0;
+                static double paceSeen = 0, paceLast = 0, pacePicMean = 0;
                 // (A count that just did not hold is not tried again at once: the delay doubles
                 // with each failure, and a scene change, a gap since the last picture, clears it.)
                 static double paceRetryAt = 0, paceBackoff = 0;
@@ -15080,12 +15079,11 @@ int main(int argc, char** argv)
                 const double now = perfNow(); // (ms)
                 if (target != paceTarget)
                 {
-                    paceTarget = target; paceRefresh = 1; paceCount = 0; paceAt = now; paceFrames = 0;
+                    paceTarget = target; paceRefresh = 1; paceCount = 0; paceWindow.Restart(now);
                     paceRetryAt = paceBackoff = 0;
                     paceDownAt = paceDownBackoff = 0;
                     pacePics = pacePicsLate = 0; pacePicSum = 0;
                 }
-                else if (paceAt == 0) { paceAt = now; paceFrames = 0; }
                 // (A gap since the last fast-forward picture: a menu, a text box, the wait before
                 // the first picture. The DS ran no faster then, so the window it leaves is not a
                 // measure of the speed set and is dropped. A picture at the highest count takes
@@ -15093,16 +15091,16 @@ int main(int argc, char** argv)
                 const double since = paceLast > 0 ? now - paceLast : 0;
                 if (since > 150.0)
                 {
-                    paceAt = now; paceFrames = 0;
+                    paceWindow.Restart(now);
                     pacePics = pacePicsLate = 0; pacePicSum = 0;
                     paceRetryAt = paceBackoff = 0; // (a scene change: the count it left may fit again)
                     paceDownAt = paceDownBackoff = 0;
                 }
-                else if (paceRefresh > 1 && since > 0)
+                else if (paceRefresh > 1 && since > 0 && paceWasOn)
                 {
                     // (The picture just shown, made at two refreshes: judged by the interval it
                     // actually kept between one call and the next. Not the interval that carried
-                    // the gap above.)
+                    // the gap above, or pictures at normal speed.)
                     pacePics++;
                     pacePicSum += since;
                     if (since > paceTime * 2000.0 + 0.8) pacePicsLate++;
@@ -15136,13 +15134,12 @@ int main(int argc, char** argv)
                         paceRefresh--;
                     if (paceRefresh <= 1) paceCount = 0; // (one refresh again: the next rise takes the measure afresh)
                 }
-                const double window = now - paceAt;
-                if (window >= 500.0)
+                if (paceWindow.Ms(now) >= 500.0)
                 {
                     // (A few percent short is not worth another refresh: at 2x, two refreshes
                     // that run 4% short show 30 pictures a second and three that run exact show
                     // 20, and the pictures are what the eye has.)
-                    const double fps = paceFrames * 1000.0 / window;
+                    const double fps = paceWindow.Fps(now);
                     const double want = (1.0 / frameTime) * target;
                     paceSeen = fps;
                     pacePicMean = pacePics > 0 ? pacePicSum / pacePics : 0;
@@ -15191,8 +15188,7 @@ int main(int argc, char** argv)
                             && headroom >= hidden + 1.0)
                             paceCount = pacedCount(paceCount + step);
                     }
-                    paceAt = now;
-                    paceFrames = 0;
+                    paceWindow.Restart(now);
                     pacePics = pacePicsLate = 0;
                     pacePicSum = 0;
                 }
@@ -15209,7 +15205,7 @@ int main(int argc, char** argv)
                 ffRefreshes = paceRefresh;
                 // (Only while the pictures are spaced by the count: elsewhere the speed is the
                 // frames that fit a refresh and nothing is being decided.)
-                paceOn = true;
+                paceWindow.counting = true;
                 static int toldRefresh = 1, toldFrames = 0;
                 if (paceRefresh != toldRefresh || speed != toldFrames)
                 {
@@ -15249,7 +15245,7 @@ int main(int argc, char** argv)
                 : lastFieldForSpeed;
             // (FAST FORWARD turned on in the menu stays on whatever is pressed (#111): the quarter second is for
             // fast forward held on its button, where a quick tap in a menu would otherwise move two or three places.)
-            if (FastForwardTapBrake(cfg.smartFast, dirs != 0, freeWalk, fastLock, now - dirSince, speed)) { speed = 1; ffTapSlow = true; }
+            if (FastForwardTapBrake(cfg.smartFast, dirs != 0, freeWalk, fastLock, now - dirSince, speed)) { speed = 1; ffTapSlow = true; paceWindow.counting = false; }
             if (speed == 1) ffRefreshes = 1;
         }
         {
@@ -16782,7 +16778,7 @@ int main(int argc, char** argv)
             }
 #endif
             perfDsFrames += emuSpeed;
-            if (paceOn) paceFrames += emuSpeed;
+            paceWindow.Ran(emuSpeed);
             if (emuSpeed > 1) ffFrameMs = ffFrameMs > 0 ? ffFrameMs * 0.8 + 0.2 * emuMs / emuSpeed : emuMs / emuSpeed;
             // (Silent while the C-Gear's question is answered unseen.)
             if (cgearHidden && got > 0) std::fill(audioBuf.begin(), audioBuf.begin() + (size_t)got * 2, (int16_t)0);
