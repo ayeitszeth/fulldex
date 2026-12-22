@@ -134,7 +134,7 @@ protected:
     NDSHeader Header {};
     ROMListEntry ROMParams {};
     const melonDS::NDSCart::CartType CartType = Default;
-    mutable std::optional<u32> KnownChecksum; // ssrecomp: see Checksum
+    mutable std::optional<u32> KnownChecksum;
 };
 
 // CartRetail -- regular retail cart (ROM, SPI SRAM)

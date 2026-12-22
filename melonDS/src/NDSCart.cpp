@@ -211,8 +211,6 @@ CartCommon::~CartCommon() = default;
 
 u32 CartCommon::Checksum() const
 {
-    // ssrecomp: worked out once, as the ROM stays as it was loaded (but for ApplyDLDIPatch). Every
-    // savestate asks for it, and it was some 40% of taking one (REWIND takes one each second).
     if (KnownChecksum) return *KnownChecksum;
 
     const NDSHeader& header = GetHeader();
@@ -1297,7 +1295,7 @@ void CartSD::ApplyDLDIPatchAt(u8* binary, u32 dldioffset, const u8* patch, u32 p
 
 void CartSD::ApplyDLDIPatch(const u8* patch, u32 patchlen, bool readonly)
 {
-    KnownChecksum.reset(); // ssrecomp: the ROM changes here
+    KnownChecksum.reset();
     if (*(u32*)&patch[0] != 0xBF8DA5ED ||
         *(u32*)&patch[4] != 0x69684320 ||
         *(u32*)&patch[8] != 0x006D6873)
