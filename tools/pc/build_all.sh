@@ -169,15 +169,13 @@ stage() {
     mkdir -p "$dir/roms" "$dir/data"
     cp -r "$DATA/funcs" "$dir/data/funcs"
     cp LICENSE "$dir/LICENSE.txt"
+    cp NOTICE "$dir/NOTICE.txt"
     cp LICENSE-Noto.txt "$dir/LICENSE-Noto.txt"
     cp frontend/fonts/FONT-LICENSES.txt "$dir/FONT-LICENSES.txt"
+    cp frontend/fonts/DejaVu-font-copyright.txt "$dir/DejaVu-font-copyright.txt"
     if [ -n "$GBA" ]; then
         # (With the GBA games: their part of the notes before SOURCE AND LICENCE, and mGBA's licence.)
-        awk -v gba=tools/pc/README-GBA.txt '/^SOURCE AND LICENCE$/ { while ((getline l < gba) > 0) print l } { print }' \
-            tools/pc/README.txt > "$dir/README.txt"
         cp "$GBA_WORK/mgba/LICENSE" "$dir/LICENSE-mGBA.txt"
-    else
-        cp tools/pc/README.txt "$dir/README.txt"
     fi
 }
 
@@ -187,7 +185,7 @@ check_contents() { # list of paths, one per line, relative to the download's top
     python3 -c "
 import re, sys
 regional_codes = '|'.join(p['code'] for p in __import__('json').loads(__import__('pathlib').Path('$HERE/tools/regions/profiles.json').read_text())['profiles'] if p['kind']=='functions')
-ok = re.compile(r'^pokemon-ds-wide/(pokemon-ds-wide|Pokemon Fulldex\.exe|SDL2\.dll|libSDL2-2\.0\.so\.0|LICENSE\.txt|LICENSE-SDL2\.txt|LICENSE-mGBA\.txt|LICENSE-Noto\.txt|FONT-LICENSES\.txt|README\.txt|roms/|data/|3ds/|3ds/program/.*|3ds/emulator/.*|data/funcs/|data/funcs/(?:IREO|IRDO|IRBO|IRAO|CPUE|ADAE|APAE|ADAS|APAF|APAS|APAD|ADAD|ADAI|IRAS|CPUS|IREF|IRDF|CPUF|IRBF|IRAF|IRBS|IRES|IRDS|' + regional_codes + r')\.txt)?$')
+ok = re.compile(r'^pokemon-ds-wide/(pokemon-ds-wide|Pokemon Fulldex\.exe|SDL2\.dll|libSDL2-2\.0\.so\.0|LICENSE\.txt|LICENSE-SDL2\.txt|LICENSE-mGBA\.txt|LICENSE-Noto\.txt|FONT-LICENSES\.txt|NOTICE\.txt|DejaVu-font-copyright\.txt|roms/|data/|3ds/|3ds/program/.*|3ds/emulator/.*|data/funcs/|data/funcs/(?:IREO|IRDO|IRBO|IRAO|CPUE|ADAE|APAE|ADAS|APAF|APAS|APAD|ADAD|ADAI|IRAS|CPUS|IREF|IRDF|CPUF|IRBF|IRAF|IRBS|IRES|IRDS|' + regional_codes + r')\.txt)?$')
 game = re.compile(r'(?i)(\.3ds|\.cia|\.cxi|title\.dll|title\.so|rom\.txt)$')  # (nothing of a game, nor code made from one)
 bad = [l for l in sys.stdin.read().splitlines() if l and (not ok.match(l) or game.search(l))]
 if bad: sys.exit('unexpected files in the download: %s' % bad)

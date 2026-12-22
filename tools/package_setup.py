@@ -20,7 +20,7 @@ import PyInstaller.__main__
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # What the build needs; build output, generated code and anything of the game stay out.
-INCLUDE = ['CMakeLists.txt', 'LICENSE', 'README.md', 'CHANGELOG.md', 'run.sh', 'cmake', 'frontend', 'runtime', 'tools', 'layouts',
+INCLUDE = ['CMakeLists.txt', 'LICENSE', 'NOTICE', 'run.sh', 'cmake', 'frontend', 'runtime', 'tools', 'layouts',
            'melonDS']
 SKIP_DIRS = {'.git', '.github', '__pycache__', 'build', 'gen', '.DS_Store'}
 
