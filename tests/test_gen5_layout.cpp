@@ -3,11 +3,20 @@
 #include <cstdio>
 #include "../frontend/gpucompose.h"
 #include "../frontend/gen5strip.h"
+#include "../frontend/scene_settle.h"
 #include <cmath>
 
 int main()
 {
     assert(SDL_Init(SDL_INIT_VIDEO) == 0);
+    {
+        Scene scene, menu, save;
+        menu.name = "start-menu";
+        save.name = "save";
+        SceneSettle(scene, menu, false, false, false, false);
+        SceneSettle(scene, save, true, false, false, false);
+        assert(!strcmp(scene.name, "save"));
+    }
     constexpr uint32_t blue = 0xFF103870, white = 0xFFF8F8F8, ink = 0xFF303030;
     std::vector<uint32_t> top(256 * 192, blue), bottom(256 * 192, blue);
     // An item's description and a distinct colour in the last row of its move stats.

@@ -50,6 +50,11 @@ inline void SceneAppHold(Scene& picked, uint32_t frame, bool fieldNow, bool appB
         lastAppFrame = 0;
 }
 
+inline bool SceneSaveDuringWrite(const Scene& picked, bool writing)
+{
+    return writing && !strcmp(picked.name, "save");
+}
+
 // A new layout has to be asked for a few frames in a row before it replaces the one on screen, so that the frames of
 // a transition in which the game is between two states do not flash a third layout. The battle panel stays longer:
 // the game stops polling it while its buttons animate between menus. writing: the game is writing its save (the
@@ -66,9 +71,11 @@ inline void SceneSettle(Scene& scene, const Scene& picked, bool writing, bool fi
     static std::string shownName, pendingName;
     static int pending = 0;
     const bool battle = !strncmp(picked.name, "battle", 6) || !shownName.compare(0, 6, "battle");
-    if (writing && !shownName.empty())
+    const bool saveDuringWrite = SceneSaveDuringWrite(picked, writing);
+    if (writing && !shownName.empty() && !saveDuringWrite)
         pending = 0;
     else if (shownName.empty() || shownName == picked.name ||
+             saveDuringWrite ||
              (!strcmp(picked.name, "start-menu") && menuScene(shownName.c_str())) ||
              (!strcmp(picked.name, "pokedex-cover") && !shownName.compare(0, 7, "pokedex")) ||
              (bothBlank && !battle && (menuScene(picked.name) || menuScene(shownName.c_str()))))

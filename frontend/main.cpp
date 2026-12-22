@@ -161,6 +161,7 @@ static std::string HitsText(const CompanionBattle::Hits& h)
 #include "battlewide.h"
 #include "platinum.h" // Pokemon Platinum: which of its screens is up
 #include "belowscreen.h"
+#include "scene_settle.h"
 #include "recomp_rt.h"
 #include "recomp_api.h"
 #include "GPU3D_Wide.h"
@@ -17533,15 +17534,16 @@ int main(int argc, char** argv)
             };
             static std::string shownName, pendingName;
             static int pending = 0;
+            const bool saveDuringWrite = SceneSaveDuringWrite(picked, writing);
             auto hgssStrip = [](std::string_view name) {
                 return name == "battle-cmd" || name == "battle-moves" || name == "battle-strip";
             };
-            if (writing && !shownName.empty())
+            if (writing && !shownName.empty() && !saveDuringWrite)
                 // The layout on screen stays until the save is written (see probeSaveWrite).
                 pending = 0;
             // Returning from Boundless's Box: commit before the field fades back in, rather
             // than drawing the field menu beside C-Gear using the old Box layout.
-            else if (shownName.empty() || shownName == picked.name || pcBackOnField ||
+            else if (shownName.empty() || shownName == picked.name || saveDuringWrite || pcBackOnField ||
                 // Button crops belong to the current touch-screen panel, even on its first frame.
                 (!funcWatchOn && hgssStrip(shownName) && hgssStrip(picked.name)) ||
                 // (Back from a menu to the X menu: at once, not the menu's layout over the X menu's
