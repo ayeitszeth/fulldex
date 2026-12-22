@@ -23,7 +23,7 @@ from pathlib import Path
 SUPPORT = Path.home() / 'Library/Application Support/Pokemon DS Widescreen'
 KEEP_BACKUPS = 10
 PHASES = ('input', 'emulate', 'scene', 'compose', 'present', 'wait')
-WARMUP = 120        # frames after the start that are loading, not play
+WARMUP = 120
 EVENT = re.compile(r'^\[(auto-state|battle-retry|undo-turn)\] (?:writing|saved|kept) frame=(\d+)')
 LAG = re.compile(r"^\[60fps\] vblank (\d+): .*3D frame took (\d+) display frames")
 
@@ -37,7 +37,7 @@ def read_rows(path):
                 r = {k: float(raw[k]) for k in ('total', 'wait_3d', 'wait_wide') + PHASES}
                 r['frame'] = int(raw['frame'])
             except (TypeError, ValueError):
-                continue  # the last line, cut short
+                continue
             step = r['frame'] - last if last is not None else 0
             last = r['frame']
             if not 0 < step <= 16:
@@ -63,7 +63,6 @@ def analyse(rows, events):
     by_step = defaultdict(list)
     for r in rows:
         by_step[r['step']].append(r)
-    # (A speed seen for under two seconds has no normal to compare with.)
     usual = {s: {k: statistics.median(r[k] for r in g) for k in PHASES + ('total', 'other')}
              for s, g in by_step.items() if len(g) >= 120}
 
@@ -72,7 +71,6 @@ def analyse(rows, events):
         phase = max(over, key=over.get)
         ran = range(r['frame'] - r['step'] + 1, r['frame'] + 1)
         named = sorted({e for f in ran for e in events.get(f, ())})
-        # A state is taken on the game's own thread, outside the timed phases or inside emulate.
         if named and max(over['other'], over['emulate']) > 2:
             return '+'.join(named) + ' snapshot'
         if phase == 'emulate':
@@ -99,7 +97,6 @@ def analyse(rows, events):
             run = None
             continue
         window.append((r, r['total'] / u['total']))
-        # (The median: one long frame is a hitch, not a slowdown.)
         if len(window) == 30 and statistics.median(x for _, x in window) > 1.2:
             if run is None:
                 run = [x for x, _ in window]
@@ -136,13 +133,11 @@ def report(session):
     out += ['', '## Slowdowns (half a second or more)', '']
     out += [f"- frame {s['frame']}: {s['ms'] / 1000:.1f} s at {s['fps']:.0f} DS fps; the extra time is in **{s['phase']}**"
             for s in slowdowns] or ['None.']
-    # The DS game itself late with its picture: slow on a real DS too, so no frame above is long.
     near = [(v, n) for v, n in lag if 3 <= n <= 12]
     out += ['', "## The game's own lag", '',
             f'{len(near)} 3D frames took 3 to 12 display frames, not 2 (longer ones are menus and loading).']
     if near:
         start = next(r['frame'] - r['ran'] for r in rows)
-        # ponytail: right until a state is loaded mid-session, which moves the frame numbers
         out.append('Worst: ' + ', '.join(f'frame {start + v} ({n})' for v, n in sorted(near, key=lambda x: -x[1])[:5]) + '.')
     stacks = sorted(p.name for p in session.glob('slow-*.txt'))
     if stacks:
@@ -183,7 +178,7 @@ def running(pid):
 
 def attach(session, pid):
     """Until the game ends: its files kept, and a stack sample when it stays slow, at most one a minute."""
-    os.setsid()  # (not ended with the app)
+    os.setsid()
     for old in sorted(session.parent.glob('*/backup'))[:-KEEP_BACKUPS]:
         shutil.rmtree(old)
     frames = Tail(session / 'live.csv', session / 'frames.csv')
@@ -192,7 +187,7 @@ def attach(session, pid):
     alive = True
     while alive:
         time.sleep(0.5)
-        alive = running(pid)  # (before reading: what was written last is read too)
+        alive = running(pid)
         log.read()
         tail += frames.read()
         *lines, tail = tail.split('\n')
@@ -237,10 +232,10 @@ def selftest():
         rows = []
         for f in range(1000, 3000):
             emulate, present, other = 2, 12, 0
-            if f == 1501: emulate = 30          # rewind: one after a multiple of 60
-            if f == 1700: other = 40            # the auto state
+            if f == 1501: emulate = 30
+            if f == 1700: other = 40
             if f == 1810: present = 50
-            if 2200 <= f < 2300: emulate = 20   # a slowdown
+            if 2200 <= f < 2300: emulate = 20
             rows.append(f'{f},{emulate + present + 2 + other},0,{emulate},0,2,{present},0,0,0,720,0\n')
         (d / 'frames.csv').write_text(head + ''.join(rows) + '3000,1')
         (d / 'game.log').write_text('[auto-state] writing frame=1700\n'

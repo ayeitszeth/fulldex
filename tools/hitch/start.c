@@ -1,4 +1,3 @@
-// The app's executable (install_mac.sh): macOS does not start this app from a script, so this starts launch.sh.
 #include <libgen.h>
 #include <mach-o/dyld.h>
 #include <stdio.h>
