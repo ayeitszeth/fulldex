@@ -5362,6 +5362,7 @@ int main(int argc, char** argv)
                 m.drop = LAYER_3D | LAYER_BACKDROP;
                 m.crisp = true;
                 m.wideOnly = true;
+                m.snapHorizontalEdges = true;
                 if (mine2D < 1 && !levelUp) m.sw = m.sh = 0;
                 // Boundless Black 2 announces an ability in a banner across the screen beside the Pokemon
                 // (the player's on BG2 from the left edge, over rows 120-140 to x 135 in a single battle;
@@ -5400,6 +5401,7 @@ int main(int argc, char** argv)
                             part->drop = (uint8_t)~winLayer;
                             part->crisp = true;
                             part->wideOnly = true;
+                            part->snapHorizontalEdges = true;
                             window.push_back(*part);
                         }
                     }
