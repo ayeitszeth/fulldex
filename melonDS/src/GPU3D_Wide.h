@@ -48,8 +48,12 @@ struct WideState
     int FrontW = 0, FrontH = 0;
     u64 FrontSerial = 0;      // changes whenever Front does
     bool FrontTransparentRear = false; // this GPU frame's rear plane started clear
+    bool ExtraFramesEnabled = false;
+    const u32* FrontExtra = nullptr;
+    u64 FrontExtraForSerial = 0;
 };
 extern WideState Wide;
+void WideResetExtraFrames();
 
 // Blocks until the widescreen picture being drawn in the background is finished (the frontend
 // calls it before shutting down).

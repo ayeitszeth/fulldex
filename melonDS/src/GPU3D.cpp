@@ -182,6 +182,7 @@ void Vertex::DoSavestate(Savestate* file) noexcept
 
 void GPU3D::SetCurrentRenderer(std::unique_ptr<Renderer3D>&& renderer) noexcept
 {
+    if (Wide.Owner == this) WideResetExtraFrames();
     CurrentRenderer = std::move(renderer);
     CurrentRenderer->Reset(NDS.GPU);
 }
@@ -207,6 +208,8 @@ void GPU3D::ResetRenderingState() noexcept
 
 void GPU3D::Reset() noexcept
 {
+    if (Wide.Owner == this) WideResetExtraFrames();
+    LastExtraCaptureVBlank = 0;
     CmdFIFO.Clear();
     CmdPIPE.Clear();
 
@@ -332,6 +335,11 @@ void GPU3D::Reset() noexcept
 
 void GPU3D::DoSavestate(Savestate* file) noexcept
 {
+    if (!file->Saving)
+    {
+        if (Wide.Owner == this) WideResetExtraFrames();
+        LastExtraCaptureVBlank = 0;
+    }
     file->Section("GP3D");
 
     SoftRenderer* softRenderer = dynamic_cast<SoftRenderer*>(CurrentRenderer.get());
@@ -2519,11 +2527,17 @@ void GPU3D::CheckFIFODMA() noexcept
 
 void GPU3D::VCount144(GPU& gpu) noexcept
 {
+    if (Wide.Owner == this && (gpu.GPU2D_A.CaptureLatch || (gpu.GPU2D_A.CaptureCnt & (1u << 31))))
+    {
+        LastExtraCaptureVBlank = VBlankCount + 1;
+        WideResetExtraFrames();
+    }
     CurrentRenderer->VCount144(gpu);
 }
 
 void GPU3D::RestartFrame(GPU& gpu) noexcept
 {
+    if (Wide.Owner == this) WideResetExtraFrames();
     CurrentRenderer->RestartFrame(gpu);
 }
 
@@ -2741,6 +2755,12 @@ void GPU3D::VBlank() noexcept
 void GPU3D::VCount215(GPU& gpu) noexcept
 {
     if (Unseen) return; // (ssrecomp: see Unseen)
+    if (Wide.Owner == this)
+    {
+        const bool capturing = gpu.GPU2D_A.CaptureCnt & (1u << 31);
+        if (capturing) LastExtraCaptureVBlank = VBlankCount;
+        if (capturing || rc_wide_render_skip) WideResetExtraFrames();
+    }
     SsrProf::Scope prof(SsrProf::Render3D); // ssrecomp
     if (InterpDeferred)
     {

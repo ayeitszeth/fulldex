@@ -13,6 +13,7 @@
 #include <type_traits>
 #include <mutex>
 #include <thread>
+#include <tuple>
 
 #include "NDS.h"
 #include "GPU.h"
@@ -141,6 +142,7 @@ static inline VI WrapCoord(VI t, int size, bool repeat, bool mirror)
 struct WideBuffer
 {
     std::vector<u32> Own;
+    std::vector<u32> Extra;
     u32* Pixels = nullptr; // Own's, or the graphics chip renderer's memory
     int W = 0, H = 0;
     bool OnGpu = false;
@@ -166,11 +168,54 @@ struct WideAccess
     static inline std::vector<Polygon*> ListReal, ListInterp;
     static inline u32 NumReal = 0, NumInterp = 0;
     static inline bool Dirty = false, NeedReal = false, PendingPublish = false;
+    struct ExtraGeometry
+    {
+        std::vector<Vertex> Vertices;
+        std::vector<Polygon> Polygons;
+        std::vector<Polygon*> List;
+        u32 Count;
+    };
+    static inline ExtraGeometry ExtraLists[2];
+    using ExtraLayout = std::tuple<GPU3D*, int, int, float, float, float, float, bool, int>;
+    static inline ExtraLayout ExtraPairLayout, ExtraPendingLayout, ExtraPreviousLayout;
+    static inline u64 ExtraPairVBlank = 0;
+    static inline bool ExtraMidpointDrawn = false, PendingExtra = false;
+
+    static ExtraLayout CurrentExtraLayout()
+    {
+        return {Wide.Owner, Wide.Width, Wide.Height, Wide.ViewWidth, Wide.Zoom, Wide.LookX, Wide.LookY,
+                Wide.ExtendEdges, Wide.BattleEntryWidth};
+    }
+
+    static bool CanDrawExtra(GPU3D& g)
+    {
+        return Wide.ExtraFramesEnabled && Wide.Owner == &g && g.InterpolationEnabled &&
+            Wide.Width > 0 && Wide.Height > 0 && !rc_wide_draw_skip && !rc_wide_render_skip &&
+            !WideGpuCurrent && dynamic_cast<const SoftRenderer*>(&g.GetCurrentRenderer()) &&
+            !(g.GetNDS().GPU.GPU2D_A.CaptureCnt & (1u << 31)) &&
+            (!g.LastCaptureVBlank || g.VBlankCount - g.LastCaptureVBlank > 16) &&
+            (!g.LastExtraCaptureVBlank || g.VBlankCount - g.LastExtraCaptureVBlank > 16);
+    }
+
+    static void ClearPublishedExtra()
+    {
+        Wide.FrontExtra = nullptr;
+        Wide.FrontExtraForSerial = 0;
+    }
+
+    static void ResetExtraFrames()
+    {
+        ClearPublishedExtra();
+        PendingExtra = false;
+        ExtraPreviousLayout = {};
+        ExtraPairVBlank = 0;
+        ExtraMidpointDrawn = false;
+    }
+
     // The three pictures that take turns (see WideState::Front): drawn into Bufs[Next], which is
     // then published, and Next moves on.
     static inline WideBuffer Bufs[3];
     static inline int Next = 0;
-    static inline u32* BackPx = nullptr; // Bufs[Next].Pixels while it is drawn
     // The buffer for the next picture, in memory of our own or the graphics chip renderer's.
     static u32* BackFor(int W, int H, bool gpu)
     {
@@ -199,7 +244,7 @@ struct WideAccess
         }
         b.W = W;
         b.H = H;
-        return BackPx = b.Pixels;
+        return b.Pixels;
     }
     static void Publish()
     {
@@ -209,10 +254,18 @@ struct WideAccess
         Wide.FrontH = b.H;
         Wide.FrontTransparentRear = b.TransparentRear;
         Wide.FrontSerial++;
+        ClearPublishedExtra();
+        if (PendingExtra && ExtraPendingLayout == CurrentExtraLayout())
+        {
+            Wide.FrontExtra = b.Extra.data();
+            Wide.FrontExtraForSerial = Wide.FrontSerial;
+        }
+        PendingExtra = false;
         Next = (Next + 1) % 3;
     }
     static void ReleaseGpu()
     {
+        ResetExtraFrames();
         Wait();
         for (WideBuffer& b : Bufs)
         {
@@ -245,6 +298,7 @@ struct WideAccess
     // Ends the drawing threads (at the end of the program; a new pool is made if needed).
     static void Shutdown()
     {
+        ResetExtraFrames();
         Wait();
         Pool.reset();
         ListHelper::Stop();
@@ -710,6 +764,11 @@ struct WideAccess
         }
     }
 
+    static constexpr s32 QuarterLerp(s32 previous, s32 current, int step)
+    {
+        return (s32)(((s64)previous * (4 - step) + (s64)current * step) / 4);
+    }
+
     // Submits the recorded frame again into the given buffers. With `interpolate`, every
     // vertex is first moved halfway back towards where the same polygon was in the
     // previous frame; `matched` then counts the polygons found in both frames. The
@@ -719,7 +778,7 @@ struct WideAccess
     static void Replay(GPU3D& g, bool interpolate, s64 xnum, s64 xden, Vertex* vram, Polygon* pram,
         Polygon** list, u32& numPolys, u32& matched, const std::vector<GPU3D::RawPolygon>& rawCur,
         const std::vector<GPU3D::RawPolygon>& rawPrev, u32 polyLimit = 2048, u32 vertLimit = 6144,
-        const Pairing* pairing = nullptr, int battleEntryWidth = 0)
+        const Pairing* pairing = nullptr, int battleEntryWidth = 0, int quarter = 2)
     {
         const u32 savedPolyLimit = g.PolygonLimit, savedVertLimit = g.VertexLimit;
         g.PolygonLimit = polyLimit;
@@ -806,13 +865,13 @@ struct WideAccess
                     {
                         Vertex& v = g.TempVertexBuffer[i];
                         const Vertex& p = prev->Vertices[i];
-                        for (int c = 0; c < 4; c++) v.Position[c] = (s32)(((s64)v.Position[c] + p.Position[c]) / 2);
-                        for (int c = 0; c < 3; c++) v.Color[c] = (v.Color[c] + p.Color[c]) / 2;
+                        for (int c = 0; c < 4; c++) v.Position[c] = QuarterLerp(p.Position[c], v.Position[c], quarter);
+                        for (int c = 0; c < 3; c++) v.Color[c] = QuarterLerp(p.Color[c], v.Color[c], quarter);
                         for (int c = 0; c < 2; c++)
                         {
                             // Texture coordinates that jump (wrapping animations) are left at their new value.
                             int d = v.TexCoords[c] - p.TexCoords[c];
-                            if (!texStep[c] && d > -512 && d < 512) v.TexCoords[c] = (s16)((v.TexCoords[c] + p.TexCoords[c]) / 2);
+                            if (!texStep[c] && d > -512 && d < 512) v.TexCoords[c] = (s16)QuarterLerp(p.TexCoords[c], v.TexCoords[c], quarter);
                         }
                     }
                 }
@@ -894,7 +953,7 @@ struct WideAccess
                 if (pa != polyAttr && (pa & ~0x001F0000u) == (polyAttr & ~0x001F0000u))
                 {
                     const u32 a0 = (pa >> 16) & 31, a1 = (polyAttr >> 16) & 31;
-                    polyAttr = (polyAttr & ~0x001F0000u) | (((a0 + a1) / 2) << 16);
+                    polyAttr = (polyAttr & ~0x001F0000u) | ((u32)QuarterLerp(a0, a1, quarter) << 16);
                 }
             }
             g.CurPolygonAttr = polyAttr;
@@ -944,6 +1003,24 @@ struct WideAccess
         g.CurPolygonRAM = savedPolygonRAM;
     }
 
+    static void BuildExtraList(int index, GPU3D& g, s64 xnum, s64 xden, float view, int battleEntryWidth,
+        const std::vector<GPU3D::RawPolygon>& cur, const std::vector<GPU3D::RawPolygon>& prev, const Pairing& pairing)
+    {
+        ExtraGeometry& extra = ExtraLists[index];
+        extra.Count = 0;
+        if (pairing.Matched * 2 < cur.size()) return;
+        if (extra.Vertices.empty())
+        {
+            extra.Vertices.resize(MaxVertices);
+            extra.Polygons.resize(MaxPolygons);
+            extra.List.resize(MaxPolygons);
+        }
+        u32 matched;
+        Replay(g, true, xnum, xden, extra.Vertices.data(), extra.Polygons.data(), extra.List.data(), extra.Count,
+            matched, cur, prev, MaxPolygons, MaxVertices, &pairing, battleEntryWidth, 1 + index * 2);
+        ExtendToEdges(extra.List.data(), extra.Count, view, true);
+    }
+
     // The wide view's polygon lists built on a thread of their own (on the Switch, core 1,
     // where the DS-resolution 3D thread has little to do while the graphics chip draws the 3D),
     // instead of by the emulation as the frame is flushed. Measured in White 2's Aspertia City
@@ -979,6 +1056,7 @@ struct WideAccess
         static inline Job Jobs[3];
         static inline Pairing Shared;
         static inline bool Paired; // pairs are being worked out for this frame
+        static inline bool BuildExtras;
         static inline std::vector<GPU3D::RawPolygon> Cur, Prev;
         static inline s64 XNum = 1, XDen = 1;
         static inline float View = 256;
@@ -1021,12 +1099,14 @@ struct WideAccess
                 Replay(*Jobs[1].Engine, true, XNum, XDen, VtxInterp.data(), PolyInterp.data(), ListInterp.data(), NumInterp, matched,
                     Cur, Prev, MaxPolygons, MaxVertices, &Shared, BattleEntryWidth);
                 ExtendToEdges(ListInterp.data(), NumInterp, View, true);
+                if (BuildExtras) BuildExtraList(0, *Jobs[1].Engine, XNum, XDen, View, BattleEntryWidth, Cur, Prev, Shared);
             }
             else
             {
                 Replay(*Jobs[2].Engine, false, XNum, XDen, VtxReal.data(), PolyReal.data(), ListReal.data(), NumReal, matched,
                     Cur, Prev, MaxPolygons, MaxVertices, nullptr, BattleEntryWidth);
                 ExtendToEdges(ListReal.data(), NumReal, View, false);
+                if (BuildExtras) BuildExtraList(1, *Jobs[2].Engine, XNum, XDen, View, BattleEntryWidth, Cur, Prev, Shared);
             }
         }
         // Waits for the in-between frame's pairs (0), also its lists (1), or everything (2).
@@ -1042,7 +1122,7 @@ struct WideAccess
                 return true;
             });
         }
-        static void Start(GPU3D& g, bool interpolate, s64 xnum, s64 xden, float view)
+        static void Start(GPU3D& g, bool interpolate, s64 xnum, s64 xden, float view, bool buildExtras)
         {
             Join(2);
             WideGpuSendJoin(1); // (still sending a picture from the lists about to be rebuilt)
@@ -1062,6 +1142,7 @@ struct WideAccess
             {
                 std::lock_guard<std::mutex> lock(Mutex);
                 Paired = interpolate && !Prev.empty();
+                BuildExtras = Paired && buildExtras;
                 for (int i = 0; i < 3; i++)
                 {
                     Job& j = Jobs[i];
@@ -1131,6 +1212,14 @@ struct WideAccess
     // frame's if `interpolate`.
     static void OnFlush(GPU3D& g, bool interpolate)
     {
+        const bool canDrawExtra = CanDrawExtra(g);
+        const ExtraLayout layout = canDrawExtra ? CurrentExtraLayout() : ExtraLayout{};
+        const bool buildExtras = interpolate && canDrawExtra && layout == ExtraPreviousLayout &&
+            !g.RawCurrent.empty() && !g.RawPrevious.empty();
+        ExtraPreviousLayout = layout;
+        ExtraPairVBlank = buildExtras ? g.VBlankCount : 0;
+        ExtraMidpointDrawn = false;
+        if (buildExtras) ExtraPairLayout = layout;
         if (VtxReal.empty())
         {
             VtxReal.resize(MaxVertices);
@@ -1166,7 +1255,7 @@ struct WideAccess
         if (rc_wide_render_skip) return;
         if (ListsOnHelper())
         {
-            ListHelper::Start(g, interpolate, xnum, xden, view);
+            ListHelper::Start(g, interpolate, xnum, xden, view, buildExtras);
             return;
         }
         ListHelper::Stop();
@@ -1181,6 +1270,12 @@ struct WideAccess
             Replay(g, true, xnum, xden, VtxInterp.data(), PolyInterp.data(), ListInterp.data(), NumInterp, matched,
                 g.RawCurrent, g.RawPrevious, MaxPolygons, MaxVertices, shared, Wide.BattleEntryWidth);
             ExtendToEdges(ListInterp.data(), NumInterp, view, true);
+            if (buildExtras && shared)
+            {
+                BuildExtraList(0, g, xnum, xden, view, Wide.BattleEntryWidth, g.RawCurrent, g.RawPrevious, *shared);
+                BuildExtraList(1, g, xnum, xden, view, Wide.BattleEntryWidth, g.RawCurrent, g.RawPrevious, *shared);
+            }
+            else ExtraPairVBlank = 0;
         }
     }
 
@@ -1724,6 +1819,9 @@ struct WideAccess
     // call later.
     static void OnRender(GPU& gpu, bool showingInterp)
     {
+        GPU3D& g = gpu.GPU3D;
+        const bool canDrawExtra = CanDrawExtra(g);
+        if (!canDrawExtra) ResetExtraFrames();
         // A picture the graphics chip has not finished, in a frame with nothing new to draw (a
         // game that draws its 3D every other frame, as Black 2 in its cities): rather than the
         // emulation waiting for it, the last picture stays on show for one more frame, and this
@@ -1759,6 +1857,7 @@ struct WideAccess
             Publish();
             PendingPublish = false;
         }
+        else ClearPublishedExtra();
         // The lists built on the helper thread (ListHelper): the in-between frame's for it, or
         // both.
         // (#257: the real frame's lists, with deko3D's sending thread, are waited for there: the
@@ -1777,23 +1876,27 @@ struct WideAccess
         // the hidden frame after; the next one drawn takes what has changed meanwhile, Dirty.)
         if (rc_wide_draw_skip) return;
         if (Wide.Width <= 0 || Wide.Height <= 0) return;
+        const bool fromPair = ExtraPairVBlank && ExtraPairLayout == CurrentExtraLayout();
         if (showingInterp && NumInterp)
         {
-            Draw(gpu, ListInterp.data(), NumInterp);
+            ExtraMidpointDrawn = fromPair && g.VBlankCount == ExtraPairVBlank;
+            Draw(gpu, ListInterp.data(), NumInterp, ExtraMidpointDrawn ? &ExtraLists[0] : nullptr);
             NeedReal = true;
             Dirty = false;
             PendingPublish = true;
         }
         else if (Dirty || NeedReal || Wide.FrontW != Wide.Width || Wide.FrontH != Wide.Height)
         {
-            Draw(gpu, listsLater ? nullptr : ListReal.data(), listsLater ? 0 : NumReal);
+            const bool pairedReal = fromPair && ExtraMidpointDrawn && g.VBlankCount == ExtraPairVBlank + 1;
+            Draw(gpu, listsLater ? nullptr : ListReal.data(), listsLater ? 0 : NumReal, pairedReal ? &ExtraLists[1] : nullptr);
+            ExtraMidpointDrawn = false;
             NeedReal = false;
             Dirty = false;
             PendingPublish = true;
         }
     }
 
-    static void Draw(GPU& gpu, Polygon** list, u32 npolys)
+    static void Draw(GPU& gpu, Polygon** list, u32 npolys, const ExtraGeometry* extra)
     {
         const int W = Wide.Width, H = Wide.Height;
         const GPU3D& g = gpu.GPU3D;
@@ -1858,7 +1961,16 @@ struct WideAccess
         }
         const SoftRenderer& soft = static_cast<const SoftRenderer&>(g.GetCurrentRenderer());
 
-        BackFor(W, H, false);
+        u32* const backPx = BackFor(W, H, false); // Bufs[Next].Pixels while it is drawn
+        u32* extraPx = nullptr;
+        if (extra && extra->Count)
+        {
+            auto& pixels = Bufs[Next].Extra;
+            pixels.resize((size_t)W * H);
+            extraPx = pixels.data();
+            PendingExtra = true;
+            ExtraPendingLayout = ExtraPairLayout;
+        }
 
         // Rear plane.
         const s32 clearZ = (s32)(((g.RenderClearAttr2 & 0x7FFF) * 0x200) + 0x1FF);
@@ -1890,10 +2002,7 @@ struct WideAccess
         // the original order wins (Writer records who drew each pixel). Polygons that test
         // for equal depth (decals) need what is under them drawn first, and translucent ones
         // are blended in order, so those follow in their original order.
-        static std::vector<Tri> tris, opaqueTris, laterTris;
-        tris.clear();
-        opaqueTris.clear();
-        laterTris.clear();
+        static std::vector<Tri> tris, extraTris, opaqueTris, laterTris;
         const float sx = W / (256.0f * 16), sy = H / (192.0f * 16);
         const bool texturing = g.RenderDispCnt & 1;
         size_t texturesUsed = 0;
@@ -1916,52 +2025,58 @@ struct WideAccess
             for (size_t i = 0; i < n; i++) t->Texels[i].store(0, std::memory_order_relaxed);
             return t;
         };
-        for (u32 p = 0; p < npolys; p++)
-        {
-            const Polygon* poly = list[p];
-            if (!poly || poly->Degenerate || poly->IsShadowMask || poly->IsShadow || poly->Type != 0) continue;
-            if (poly->NumVertices < 3) continue;
-            Texture* tex = texturing && ((poly->TexParam >> 26) & 0x7) ? findTexture(poly->TexParam, poly->TexPalette) : nullptr;
-            WideVertex v[10];
-            for (u32 i = 0; i < poly->NumVertices; i++)
+        auto makeTriangles = [&](Polygon* const* list, u32 npolys, std::vector<Tri>& output) {
+            opaqueTris.clear();
+            laterTris.clear();
+            for (u32 p = 0; p < npolys; p++)
             {
-                const Vertex* vtx = poly->Vertices[i];
-                v[i].X = vtx->HiresPosition[0] * sx;
-                v[i].Y = vtx->HiresPosition[1] * sy;
-                v[i].InvW = poly->FinalW[i] > 0 ? 1.0f / poly->FinalW[i] : 1.0f;
-                v[i].Z = (float)poly->FinalZ[i];
-                v[i].R = (float)(vtx->FinalColor[0] >> 3);
-                v[i].G = (float)(vtx->FinalColor[1] >> 3);
-                v[i].B = (float)(vtx->FinalColor[2] >> 3);
-                v[i].S = (float)vtx->TexCoords[0];
-                v[i].T = (float)vtx->TexCoords[1];
+                const Polygon* poly = list[p];
+                if (!poly || poly->Degenerate || poly->IsShadowMask || poly->IsShadow || poly->Type != 0) continue;
+                if (poly->NumVertices < 3) continue;
+                Texture* tex = texturing && ((poly->TexParam >> 26) & 0x7) ? findTexture(poly->TexParam, poly->TexPalette) : nullptr;
+                WideVertex v[10];
+                for (u32 i = 0; i < poly->NumVertices; i++)
+                {
+                    const Vertex* vtx = poly->Vertices[i];
+                    v[i].X = vtx->HiresPosition[0] * sx;
+                    v[i].Y = vtx->HiresPosition[1] * sy;
+                    v[i].InvW = poly->FinalW[i] > 0 ? 1.0f / poly->FinalW[i] : 1.0f;
+                    v[i].Z = (float)poly->FinalZ[i];
+                    v[i].R = (float)(vtx->FinalColor[0] >> 3);
+                    v[i].G = (float)(vtx->FinalColor[1] >> 3);
+                    v[i].B = (float)(vtx->FinalColor[2] >> 3);
+                    v[i].S = (float)vtx->TexCoords[0];
+                    v[i].T = (float)vtx->TexCoords[1];
+                }
+                for (u32 i = 1; i + 1 < poly->NumVertices; i++)
+                {
+                    Tri t;
+                    t.Attr = poly->Attr;
+                    t.TexParam = poly->TexParam;
+                    t.WBuffer = poly->WBuffer;
+                    t.Tex = tex;
+                    t.V[0] = v[0];
+                    t.V[1] = v[i];
+                    t.V[2] = v[i + 1];
+                    float ymin = std::min({ t.V[0].Y, t.V[1].Y, t.V[2].Y }), ymax = std::max({ t.V[0].Y, t.V[1].Y, t.V[2].Y });
+                    // Spans are widened by a hair so that neighbouring polygons leave no gaps.
+                    t.Y0 = std::max(0, (int)std::ceil(ymin - 0.5f - 0.4f));
+                    t.Y1 = std::min(H - 1, (int)std::floor(ymax - 0.5f + 0.4f));
+                    if (t.Y1 < t.Y0) continue;
+                    t.FrontFirst = !poly->Translucent && !(poly->Attr & (1 << 14));
+                    t.NearZ = std::min({ t.V[0].Z, t.V[1].Z, t.V[2].Z });
+                    if (t.FrontFirst) t.Order = (u16)std::min<size_t>(opaqueTris.size(), 0xFFFE);
+                    (t.FrontFirst ? opaqueTris : laterTris).push_back(t);
+                }
             }
-            for (u32 i = 1; i + 1 < poly->NumVertices; i++)
-            {
-                Tri t;
-                t.Attr = poly->Attr;
-                t.TexParam = poly->TexParam;
-                t.WBuffer = poly->WBuffer;
-                t.Tex = tex;
-                t.V[0] = v[0];
-                t.V[1] = v[i];
-                t.V[2] = v[i + 1];
-                float ymin = std::min({ t.V[0].Y, t.V[1].Y, t.V[2].Y }), ymax = std::max({ t.V[0].Y, t.V[1].Y, t.V[2].Y });
-                // Spans are widened by a hair so that neighbouring polygons leave no gaps.
-                t.Y0 = std::max(0, (int)std::ceil(ymin - 0.5f - 0.4f));
-                t.Y1 = std::min(H - 1, (int)std::floor(ymax - 0.5f + 0.4f));
-                if (t.Y1 < t.Y0) continue;
-                t.FrontFirst = !poly->Translucent && !(poly->Attr & (1 << 14));
-                t.NearZ = std::min({ t.V[0].Z, t.V[1].Z, t.V[2].Z });
-                if (t.FrontFirst) t.Order = (u16)std::min<size_t>(opaqueTris.size(), 0xFFFE);
-                (t.FrontFirst ? opaqueTris : laterTris).push_back(t);
-            }
-        }
-        // Nearest first (by its nearest corner), so that the depth test rejects as much as
-        // possible; on equal depth the one first in the game's order wins (Writer).
-        std::stable_sort(opaqueTris.begin(), opaqueTris.end(), [](const Tri& a, const Tri& b) { return a.NearZ < b.NearZ; });
-        tris.assign(opaqueTris.begin(), opaqueTris.end());
-        tris.insert(tris.end(), laterTris.begin(), laterTris.end());
+            // Nearest first (by its nearest corner), so that the depth test rejects as much as
+            // possible; on equal depth the one first in the game's order wins (Writer).
+            std::stable_sort(opaqueTris.begin(), opaqueTris.end(), [](const Tri& a, const Tri& b) { return a.NearZ < b.NearZ; });
+            output.assign(opaqueTris.begin(), opaqueTris.end());
+            output.insert(output.end(), laterTris.begin(), laterTris.end());
+        };
+        if (extraPx) makeTriangles(extra->List.data(), extra->Count, extraTris);
+        makeTriangles(list, npolys, tris);
 
         // The drawing itself runs on other threads while emulation goes on, so everything it
         // reads is copied here first. (Texture memory stays as it is until the next frame is
@@ -2004,7 +2119,7 @@ struct WideAccess
         const int stripRows = 16, strips = (H + stripRows - 1) / stripRows;
         static std::atomic<int> nextStrip;
         nextStrip = 0;
-        auto strip = [=](int index) {
+        auto strip = [=](int index, u32* pixels, const std::vector<Tri>& triangles) {
             const int rowA = index * stripRows, rowB = std::min(H, rowA + stripRows);
             const size_t stripPixels = (size_t)(rowB - rowA) * W;
             static thread_local StripBuffers buffers;
@@ -2012,7 +2127,7 @@ struct WideAccess
             buffers.Depth.resize((size_t)stripRows * W + Lanes);
             buffers.Attr.resize((size_t)stripRows * W);
             buffers.Writer.resize((size_t)stripRows * W + Lanes);
-            std::fill(BackPx + (size_t)rowA * W, BackPx + (size_t)rowB * W, clearColor);
+            std::fill(pixels + (size_t)rowA * W, pixels + (size_t)rowB * W, clearColor);
             std::fill(buffers.Depth.begin(), buffers.Depth.begin() + stripPixels, clearZ);
             std::fill(buffers.Attr.begin(), buffers.Attr.begin() + stripPixels, clearAttr);
             std::fill(buffers.Writer.begin(), buffers.Writer.begin() + stripPixels, 0xFFFF);
@@ -2080,7 +2195,7 @@ struct WideAccess
                     const bool frontFirst = t.FrontFirst;
                     const u16 order = t.Order;
                     const int Wl = W;
-                    u32* const backData = BackPx;
+                    u32* const backData = pixels;
                     // (the strip's buffers start at its first row)
                     s32* const depthData = buffers.Depth.data() - (ptrdiff_t)rowA * W;
                     u8* const attrData = buffers.Attr.data() - (ptrdiff_t)rowA * W;
@@ -2403,7 +2518,7 @@ struct WideAccess
             };
             using T = std::true_type;
             using F = std::false_type;
-            for (const Tri& t : tris)
+            for (const Tri& t : triangles)
             {
                 if (t.Y1 < rowA || t.Y0 >= rowB) continue;
                 const WideVertex& a = t.V[0];
@@ -2427,7 +2542,7 @@ struct WideAccess
             {
                 for (int y = rowA; y < rowB; y++)
                 {
-                    u32* color = &BackPx[(size_t)y * W];
+                    u32* color = &pixels[(size_t)y * W];
                     const s32* depth = &buffers.Depth[(size_t)(y - rowA) * W];
                     const u8* pattr = &buffers.Attr[(size_t)(y - rowA) * W];
                     for (int x = 0; x < W; x++)
@@ -2466,9 +2581,22 @@ struct WideAccess
             }
         };
         static std::function<void(int)> job;
-        job = [=](int) {
-            for (int i; (i = nextStrip.fetch_add(1)) < strips;) strip(i);
-        };
+        if (extraPx)
+        {
+            job = [=](int) {
+                for (int i; (i = nextStrip.fetch_add(1)) < strips * 2;)
+                {
+                    if (i < strips) strip(i, extraPx, extraTris);
+                    else strip(i - strips, backPx, tris);
+                }
+            };
+        }
+        else
+        {
+            job = [=](int) {
+                for (int i; (i = nextStrip.fetch_add(1)) < strips;) strip(i, backPx, tris);
+            };
+        }
         static const bool prof = getenv("SSR_WIDE_PROF") != nullptr;
         const auto t0 = prof ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
         Pool->Start(job);
@@ -2479,7 +2607,7 @@ struct WideAccess
             static double total = 0;
             static u64 frames = 0, triCount = 0;
             total += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-            triCount += tris.size();
+            triCount += tris.size() + (extraPx ? extraTris.size() : 0);
             if (++frames % 200 == 0)
                 fprintf(stderr, "[wide] %dx%d: %.2f ms per draw, %llu triangles, %d threads\n", W, H, total / frames,
                     (unsigned long long)(triCount / frames), Pool->Count());
@@ -2492,6 +2620,7 @@ void WideWaitForTextures()
 {
     if (WideAccess::Drawing && !WideAccess::DrawingOnWideGpu) WideAccess::Wait();
 }
+void WideResetExtraFrames() { WideAccess::ResetExtraFrames(); }
 void WideShutdown() { WideAccess::Shutdown(); }
 void WideReleaseGpu() { WideAccess::ReleaseGpu(); }
 void WideOnFlush(GPU3D& g, bool interpolate) { WideAccess::OnFlush(g, interpolate); }

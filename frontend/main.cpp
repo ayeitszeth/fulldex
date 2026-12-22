@@ -104,6 +104,7 @@
 #include "pokedaisy_actions.h"
 #include "pokedaisy_fly.h"
 #include "ds_zoom.h"
+#include "ds120_pacing.h"
 #include <bitset>
 #include "state_slots.h"
 #include "state_when.h"
@@ -1889,6 +1890,7 @@ struct Settings : OptionalFeatures
     bool autoDetail = false;
     bool byLabel = true;
     bool fps60 = true;
+    bool fps120 = false;
     // Right stick as a touch cursor, left trigger as the press (the right one fast forwards),
     // and the stick clicks that switch screens. Off unless asked for: brushing the stick put
     // the bottom screen up.
@@ -2047,6 +2049,7 @@ struct Settings : OptionalFeatures
             else if (k == "busy_detail") autoDetail = v == "1";
             else if (k == "buttons") byLabel = v != "positions";
             else if (k == "fps60") fps60 = v == "1";
+            else if (k == "fps120") fps120 = v == "1";
             else if (k == "pad_touch") padTouch = v == "1";
             else if (k == "touch_fade") touchFade = v == "1";
             else if (k == "touch_vibration") touchBuzz = v == "1";
@@ -2227,6 +2230,7 @@ struct Settings : OptionalFeatures
         f << "busy_detail=" << (autoDetail ? 1 : 0) << "\n";
         f << "buttons=" << (byLabel ? "labels" : "positions") << "\n";
         f << "fps60=" << (fps60 ? 1 : 0) << "\n";
+        f << "fps120=" << (fps120 ? 1 : 0) << "\n";
         f << "pad_touch=" << (padTouch ? 1 : 0) << "\n";
         f << "touch_fade=" << (touchFade ? 1 : 0) << "\n";
         f << "touch_vibration=" << (touchBuzz ? 1 : 0) << "\n";
@@ -3226,6 +3230,14 @@ int main(int argc, char** argv)
     // (melonDS/src/SsrProf.h).
     SsrProf::On = perfOn && getenv("SSR_EMU_PROF") != nullptr;
     SDL_Window* window = nullptr;
+#if !defined(__ANDROID__) && !defined(__SWITCH__) && !defined(SSR_IOS)
+    const char* fps120Env = getenv("SSR_FPS120");
+    const bool fps120Diag = fps120Env && !strcmp(fps120Env, "1");
+    const bool fps120Requested = (cfg.fps120 || fps120Diag) && !opt.headless &&
+        !opt.lockstep && !ref && opt.shotDir.empty();
+#else
+    const bool fps120Diag = false, fps120Requested = false;
+#endif
     // When the screen is near 60 Hz (or 120, 240), pictures follow its refresh instead of the
     // DS clock. Set where the renderer is created; the frame loop reads them.
     bool syncToDisplay = false;
@@ -3400,7 +3412,13 @@ int main(int argc, char** argv)
         // reducing this game's output to about 53 FPS despite ample emulation time.
         // Keep the established renderer/clock by default until that path is validated.
         const char* displayPacing = getenv("SSR_DISPLAY_PACING");
-        if (!getenv("SDL_RENDER_DRIVER") && displayPacing && displayPacing[0] == '1')
+        const char* vsyncOverride = getenv("SSR_VSYNC");
+        SDL_DisplayMode startDisplayMode {};
+        const int startDisplay = SDL_GetWindowDisplayIndex(window);
+        const bool wantSingleRefresh = fps120Requested && (!vsyncOverride || vsyncOverride[0] == '1') &&
+            startDisplay >= 0 && SDL_GetCurrentDisplayMode(startDisplay, &startDisplayMode) == 0 &&
+            DS120Pacing::DisplaySupports(startDisplayMode.refresh_rate);
+        if (!getenv("SDL_RENDER_DRIVER") && (wantSingleRefresh || (displayPacing && displayPacing[0] == '1')))
             SDL_SetHint(SDL_HINT_RENDER_DRIVER, "direct3d11");
 #else
         if (!getenv("SDL_RENDER_DRIVER")) SDL_SetHint(SDL_HINT_RENDER_DRIVER, "opengles2");
@@ -3460,14 +3478,17 @@ int main(int argc, char** argv)
             const int near60 = hz > 0 ? (hz + 30) / 60 * 60 : 0;
             bool vsync = near60 > 0 && std::abs(hz - near60) <= 1;
             if (const char* v = getenv("SSR_VSYNC")) vsync = v[0] == '1';
-            fprintf(stderr, "[display] %d Hz: pictures handed over %s\n", hz, vsync ? "in step with the screen (vsync)" : "at their own times");
+#ifdef _WIN32
+            if (wantSingleRefresh) rendererFlags |= SDL_RENDERER_PRESENTVSYNC;
+#endif
+            fprintf(stderr, "[display] %d Hz: pictures handed over %s\n", hz,
+                (rendererFlags & SDL_RENDERER_PRESENTVSYNC) || vsync ? "in step with the screen (vsync)" : "at their own times");
             if (vsync)
             {
                 rendererFlags |= SDL_RENDERER_PRESENTVSYNC;
                 // Windows rounds 59.94 down to 59, and 119.88 down to 119 (the same for 23.976,
                 // 29.97 and the other rates one under a round number of thousands).
-                const bool pulledDown = hz == 23 || hz == 29 || hz == 47 || hz == 59 || hz == 71 || hz == 95 || hz == 119 || hz == 143 || hz == 239;
-                refreshPeriod = hz <= 0 ? 1001.0 / 60000.0 : pulledDown ? 1001.0 / ((hz + 1) * 1000.0) : 1.0 / hz;
+                refreshPeriod = DS120Pacing::RefreshPeriod(hz);
                 refreshesPerFrame = hz > 0 ? std::max(1, (hz + 30) / 60) : 1;
                 syncToDisplay = true;
 #ifdef _WIN32
@@ -11598,6 +11619,7 @@ int main(int argc, char** argv)
     {
         bool valid = false;
         bool merged = false, overlayUsed = false, wantShot = false, liveUsed = false;
+        bool extraWide = false;
         bool cloudUsed = false; // (Free Flight's clouds: cloud, cloudW x cloudH, stretched over cloudDst)
         int cloudW = 0, cloudH = 0;
         SDL_FRect cloudDst {};
@@ -11953,10 +11975,81 @@ int main(int argc, char** argv)
     uint64_t lastShownAt = 0, shownGaps = 0, shownGapsLong = 0;
     uint64_t lastPresentRet = 0; // when the last SDL_RenderPresent returned (what a frame-time graph sees)
     std::vector<double> presentIntervals; // ms between returns, for the perf line
+    bool fps120DisplayDirty = true, fps120DisplayReady = false;
+    int fps120Display = -1, fps120Hz = 0;
+    uint32_t fps120DisplayChecked = 0, fps120Since = 0;
+    unsigned fps120Base = 0, fps120Extra = 0, fps120Candidates = 0, fps120Late = 0, fps120Overruns = 0, fps120Ticks = 0;
+    uint64_t lastExtraSource = 0;
+    std::string_view lastExtraScene;
+    int lastExtraWidth = 0, lastExtraHeight = 0;
+    bool lastExtraCenterOnly = false;
+    uint64_t extraBlockedUntil = 0;
+    uint64_t extraComposeBudget = perfFreq / 500, extraPresentBudget = perfFreq / 500;
+    auto refreshFps120Display = [&]() {
+        if (!fps120Requested || pipelined) return;
+        const auto now = SDL_GetTicks();
+        if (!fps120DisplayDirty && now - fps120DisplayChecked < 250) return;
+        const bool first = fps120DisplayDirty && fps120Display < 0;
+        fps120DisplayDirty = false;
+        fps120DisplayChecked = now;
+        SDL_DisplayMode mode {};
+        const int display = SDL_GetWindowDisplayIndex(window);
+        const int hz = display >= 0 && SDL_GetCurrentDisplayMode(display, &mode) == 0 ? mode.refresh_rate : 0;
+        if (!first && display == fps120Display && hz == fps120Hz) return;
+        fps120Display = display;
+        fps120Hz = hz;
+        fps120DisplayReady = false;
+        lastExtraSource = 0;
+        extraBlockedUntil = 0;
+        if (melonDS::Wide.ExtraFramesEnabled) melonDS::WideResetExtraFrames();
+        SDL_RendererInfo info {};
+        if (SDL_GetRendererInfo(renderer, &info) != 0 || !info.name) return;
+        const char* vsyncOverride = getenv("SSR_VSYNC");
+        const bool high = DS120Pacing::DisplaySupports(hz) && (!vsyncOverride || vsyncOverride[0] == '1');
+        const bool gl = !strcmp(info.name, "opengl") || !strcmp(info.name, "opengles2");
+#if !defined(__APPLE__) && !defined(__ANDROID__) && !defined(__SWITCH__)
+        const int near60 = hz > 0 ? (hz + 30) / 60 * 60 : 0;
+        syncToDisplay = vsyncOverride ? vsyncOverride[0] == '1' : near60 > 0 && std::abs(hz - near60) <= 1;
+#ifdef _WIN32
+        const char* displayPacing = getenv("SSR_DISPLAY_PACING");
+        syncToDisplay = syncToDisplay && displayPacing && displayPacing[0] == '1';
+#endif
+        refreshesPerFrame = std::max(1, (hz + 30) / 60);
+        refreshPeriod = DS120Pacing::RefreshPeriod(hz);
+        lastRefresh = 0;
+        refreshSamples = swapQuick = swapShort = swapSlow = 0;
+#endif
+        if (gl && SDL_GL_GetCurrentWindow() == window)
+        {
+#if !defined(_WIN32) && !defined(__APPLE__)
+            const char* swapPace = getenv("SSR_SWAP_PACE");
+            const int normalInterval = !syncToDisplay ? 0 : swapPace && swapPace[0] == '0' ? 1 : refreshesPerFrame;
+#else
+            const int normalInterval = (info.flags & SDL_RENDERER_PRESENTVSYNC) ? 1 : 0;
+#endif
+            const int interval = high ? 1 : normalInterval;
+            const int oldInterval = SDL_GL_GetSwapInterval();
+            if (oldInterval != interval) SDL_GL_SetSwapInterval(interval);
+            const int activeInterval = SDL_GL_GetSwapInterval();
+            swapPaced = syncToDisplay && activeInterval > 1;
+            fps120DisplayReady = high && activeInterval == 1;
+        }
+        else if (!strcmp(info.name, "metal") || !strcmp(info.name, "direct3d11"))
+            fps120DisplayReady = high && (info.flags & SDL_RENDERER_PRESENTVSYNC);
+        if (fps120Diag)
+            fprintf(stderr, "[fps120] %d Hz using %s: %s\n", hz, info.name,
+                fps120DisplayReady ? "single-refresh presentation available" : "regular cadence only");
+    };
+    auto liveWideForExtra = [&]() {
+        const auto& unit = nds->GPU.GPU2D_A;
+        const u32 disp = unit.DispCnt;
+        return ((disp >> 16) & 3) == 1 && (disp & 0x108) == 0x108 &&
+            !(unit.CaptureCnt & (1u << 31)) && !unit.CaptureLatch;
+    };
     // Showing a frame in two steps: drawn (renderFrame), then handed to the screen
     // (presentFrame), which with `ahead` happens at the frame's own time, a while after.
-    auto renderFrame = [&](DrawJob& j) {
-        if(DsDisplayState::Mode(secondDisplay.State())==4)
+    auto renderFrame = [&](DrawJob& j, bool extra = false) {
+        if (!extra && DsDisplayState::Mode(secondDisplay.State()) == 4)
         {
             const int sw = 960, sh = 720;
             if (secondCanvas.w != sw || secondCanvas.h != sh) { secondCanvas.Resize(sw, sh); secondDrawnTab = -1; }
@@ -11999,7 +12092,7 @@ int main(int argc, char** argv)
                 secondSince = 0; secondDrawnVersion = liveViewVersion; secondDrawnTab = liveTab; secondDrawnGlass = cfg.liveGlass;
             }
         }
-        else if (DsDisplayState::Mode(secondDisplay.State()) == 2 && j.bot)
+        else if (!extra && DsDisplayState::Mode(secondDisplay.State()) == 2 && j.bot)
         {
             // (DS SPLIT: the touch screen or the Companion Window, the bar with the button to swap them under it.)
             static int splitSubmittedFor = -1;
@@ -12065,7 +12158,7 @@ int main(int argc, char** argv)
                 splitLastState = curState;
             }
         }
-        else secondDisplay.Submit(DsDisplayState::Swapped(secondDisplay.State()) ? j.top : j.bot);
+        else if (!extra) secondDisplay.Submit(DsDisplayState::Swapped(secondDisplay.State()) ? j.top : j.bot);
         // (The widened battle picture, from what was grabbed after the frame: made here, beside
         // the next frame's emulation.)
         if (j.battleRender)
@@ -12138,6 +12231,7 @@ int main(int argc, char** argv)
         // (Again if the window changed size while the menu was open: BORDERLESS FULLSCREEN.)
         // The live companion's frosted glass (Glass::FrostLive): the parts of the game under its glass,
         // read back and blurred every third frame (a blur hides the lag), only those parts.
+        if (!extra)
         {
             Glass::LiveGlass& g = Glass::Live();
             std::lock_guard<std::mutex> hold(g.lock);
@@ -12515,8 +12609,81 @@ int main(int argc, char** argv)
         perfMark(5);
     };
     auto drawFrame = [&](DrawJob& j, bool pace = true) {
+        const auto& wide = melonDS::Wide;
+        if (lastExtraSource && (!j.extraWide || lastExtraScene != j.scene.name ||
+            lastExtraWidth != j.wide.w || lastExtraHeight != j.wide.h || lastExtraCenterOnly != j.wide.centerOnly))
+        {
+            melonDS::WideResetExtraFrames();
+            lastExtraSource = 0;
+        }
+        if (j.extraWide && lastExtraSource && j.wide.serial == lastExtraSource + 1 &&
+            wide.FrontExtra && wide.FrontExtraForSerial == j.wide.serial)
+        {
+            fps120Candidates++;
+            const uint64_t start = SDL_GetPerformanceCounter();
+            const double period = syncToDisplay ? refreshPeriod * refreshesPerFrame : paceTime;
+            const auto slot = start < extraBlockedUntil ? DS120Pacing::Deadline{} :
+                DS120Pacing::ExtraDeadline(nextTick, (uint64_t)(period * perfFreq), start,
+                    extraComposeBudget, extraPresentBudget, perfFreq);
+            bool submitted = false;
+            if (slot.submit)
+            {
+                const WideImage normal = j.wide;
+                j.wide.pixels = wide.FrontExtra;
+                j.wide.serial = 0;
+                renderFrame(j, true);
+                j.wide = normal;
+                const uint64_t composed = SDL_GetPerformanceCounter();
+                uint64_t extraFinished = composed;
+                if (composed <= slot.latest)
+                {
+                    if (slot.submit > composed + perfFreq / 1250)
+                        SleepPrecise((double)(slot.submit - composed) / perfFreq - 0.0006);
+                    uint64_t at;
+                    do { at = SDL_GetPerformanceCounter(); } while (at < slot.submit);
+                    if (at <= slot.latest)
+                    {
+                        SDL_RenderPresent(renderer);
+                        submitted = true;
+                        presented++;
+                        fps120Extra++;
+                        const uint64_t returned = SDL_GetPerformanceCounter();
+                        extraFinished = returned;
+                        extraPresentBudget = std::clamp(std::max(returned - at, extraPresentBudget * 95 / 100),
+                            perfFreq / 1000, perfFreq / 333);
+                        if (perfOn)
+                        {
+                            if (lastPresentRet) presentIntervals.push_back((double)(returned - lastPresentRet) * 1000.0 / perfFreq);
+                            lastPresentRet = returned;
+                        }
+                        perfMark(4);
+                    }
+                }
+                if (extraFinished + extraComposeBudget > nextTick)
+                {
+                    extraBlockedUntil = extraFinished + perfFreq / 4;
+                    fps120Overruns++;
+                }
+                const uint64_t cost = composed - start;
+                if (cost < perfFreq / 125) extraComposeBudget = std::max(extraComposeBudget, cost);
+            }
+            if (!submitted) fps120Late++;
+        }
+        const uint64_t composeStart = j.extraWide ? SDL_GetPerformanceCounter() : 0;
         renderFrame(j);
+        if (composeStart)
+        {
+            lastExtraSource = j.wide.serial;
+            lastExtraScene = j.scene.name;
+            lastExtraWidth = j.wide.w;
+            lastExtraHeight = j.wide.h;
+            lastExtraCenterOnly = j.wide.centerOnly;
+            const uint64_t cost = SDL_GetPerformanceCounter() - composeStart;
+            if (cost < perfFreq / 125)
+                extraComposeBudget = std::max(std::max(cost, perfFreq / 1000), extraComposeBudget * 97 / 100);
+        }
         presentFrame(j, pace);
+        if (fps120Diag) fps120Base++;
     };
 
     // One frame further ahead (`ahead`, with the pipeline; SSR_AHEAD=0 to compare): the emulation
@@ -12769,6 +12936,13 @@ int main(int argc, char** argv)
             while (SDL_PollEvent(&ev))
             {
                 menuEvents++; // (the pause menu is drawn again after any input: see menuKeep)
+                if (fps120Requested && ev.type == SDL_WINDOWEVENT &&
+                    (ev.window.event == SDL_WINDOWEVENT_MOVED || ev.window.event == SDL_WINDOWEVENT_SIZE_CHANGED))
+                    fps120DisplayDirty = true;
+#if SDL_VERSION_ATLEAST(2, 0, 18)
+                if (fps120Requested && ev.type == SDL_WINDOWEVENT && ev.window.event == SDL_WINDOWEVENT_DISPLAY_CHANGED)
+                    fps120DisplayDirty = true;
+#endif
 #if !defined(__SWITCH__) && !defined(SSR_PHONE)
                 // (The Companion Window dragged with the mouse.)
                 if (ev.type == SDL_MOUSEMOTION && overlayMouse && ev.motion.which != SDL_TOUCH_MOUSEID)
@@ -14916,6 +15090,7 @@ int main(int argc, char** argv)
             cfg.Save(opt.config);
         }
         const bool fastRequested = fastButton.Requested(cfg.fastButtonToggle, fastDown, fastLock);
+        refreshFps120Display();
         bool paused = menu.open || (!fastRequested && cfg.slowDivisor>1 && frame%cfg.slowDivisor!=0);
         SmButtons::S().clock = frame;
         SmButtons::S().on = cfg.battleButtons == 4;
@@ -15885,6 +16060,18 @@ int main(int argc, char** argv)
                 wideImage.held = heldCount;
             }
         };
+        auto enableExtraFrames = [&](bool normalSpeed) {
+            const bool enable = fps120DisplayReady && cfg.fps60 && normalSpeed && !menu.open && !paused &&
+                !fastRequested && cfg.slowDivisor <= 1 && !UseGpu3D && !UseDSGpu && !melonDS::WideGpuCurrent &&
+                merged && scene.wide && melonDS::Wide.Owner && liveWideForExtra();
+            if (enable != melonDS::Wide.ExtraFramesEnabled)
+            {
+                melonDS::WideResetExtraFrames();
+                melonDS::Wide.ExtraFramesEnabled = enable;
+                lastExtraSource = 0;
+            }
+        };
+        if (paused) enableExtraFrames(false);
         if (!paused)
         {
             static bool wasMouseDown = false;
@@ -16708,6 +16895,7 @@ int main(int argc, char** argv)
 #endif
             // (No in-between frames while fast forwarding: only one frame in several is shown.)
             nds->GPU.GPU3D.InterpolationEnabled = cfg.fps60 && !opt.lockstep && speed == 1;
+            enableExtraFrames(speed == 1);
             if (ahead)
             {
                 // Room for this frame's picture: at most two waiting to be shown.
@@ -16782,6 +16970,7 @@ int main(int argc, char** argv)
             }
 #endif
             perfDsFrames += emuSpeed;
+            if (fps120Diag) fps120Ticks += emuSpeed;
             if (paceOn) paceFrames += emuSpeed;
             if (emuSpeed > 1) ffFrameMs = ffFrameMs > 0 ? ffFrameMs * 0.8 + 0.2 * emuMs / emuSpeed : emuMs / emuSpeed;
             // (Silent while the C-Gear's question is answered unseen.)
@@ -19241,6 +19430,12 @@ int main(int argc, char** argv)
             job.scene = scene;
             job.wide = wideImage;
             job.battleRender = battleRenderLater;
+            job.extraWide = melonDS::Wide.ExtraFramesEnabled && !menu.open && !paused && !wantShot &&
+                merged && scene.wide && !scene.narrow && !battleRenderLater && liveWideForExtra() &&
+                !wideImage.held && !wideImage.placed && !wideImage.liveOver && !wideImage.zcTex &&
+                !(wideImage.fadeMode && wideImage.fade) && wideImage.pixels &&
+                wideImage.pixels == melonDS::Wide.Front && wideImage.serial == melonDS::Wide.FrontSerial &&
+                wideImage.w == melonDS::Wide.FrontW && wideImage.h == melonDS::Wide.FrontH;
             if (ahead)
             {
                 job.Keep(false); // (the layer flags and edges: drawn over line by line)
@@ -19257,6 +19452,18 @@ int main(int argc, char** argv)
             }
             else
                 drawFrame(job);
+        }
+        if (fps120Requested && fps120Diag)
+        {
+            const uint32_t now = SDL_GetTicks();
+            if (now - fps120Since >= 1000)
+            {
+                if (fps120Since)
+                    fprintf(stderr, "[fps120] %u ms: %u regular, %u extra, %u matching, %u skipped, %u overruns, %u DS ticks\n",
+                        now - fps120Since, fps120Base, fps120Extra, fps120Candidates, fps120Late, fps120Overruns, fps120Ticks);
+                fps120Since = now;
+                fps120Base = fps120Extra = fps120Candidates = fps120Late = fps120Overruns = fps120Ticks = 0;
+            }
         }
 
         if (!opt.stateSave.empty() && scriptClock == opt.stateSaveAt && !holdScript)
