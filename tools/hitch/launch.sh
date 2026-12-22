@@ -7,7 +7,7 @@ if mkdir -p "$SESSION/backup"; then
         [ -e "$SUPPORT/$f" ] && cp -cR "$SUPPORT/$f" "$SESSION/backup/"
     done
     case "$SESSION" in *" "*) ;; *) export SSR_TEST_ARGS="--timing $SESSION/live.csv" ;; esac
-    export SSR_INTERP_LOG=1
+    export SSR_INTERP_LOG=1 SSR_HITCH_BUBBLE=1
     /usr/bin/python3 "$HERE/hitch.py" attach "$SESSION" $$ </dev/null >"$SESSION/reporter.log" 2>&1 &
 fi
 exec "$HERE/../MacOS/pokemon-ds-wide" "$@"
