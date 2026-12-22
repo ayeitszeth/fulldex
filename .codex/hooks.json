@@ -1,0 +1,20 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [{"type": "command", "command": "python3 \"$(git rev-parse --show-toplevel)/tools/agent_policy.py\" codex", "timeout": 20}]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "^(Bash|apply_patch|Edit|Write)$",
+        "hooks": [{"type": "command", "command": "python3 \"$(git rev-parse --show-toplevel)/tools/agent_policy.py\" codex", "timeout": 20}]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [{"type": "command", "command": "python3 \"$(git rev-parse --show-toplevel)/tools/agent_policy.py\" codex", "timeout": 30}]
+      }
+    ]
+  }
+}

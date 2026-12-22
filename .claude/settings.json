@@ -1,0 +1,20 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [{"type": "command", "command": "python3 \"$CLAUDE_PROJECT_DIR/tools/agent_policy.py\" claude", "timeout": 20}]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "^(Bash|Edit|Write|MultiEdit)$",
+        "hooks": [{"type": "command", "command": "python3 \"$CLAUDE_PROJECT_DIR/tools/agent_policy.py\" claude", "timeout": 20}]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [{"type": "command", "command": "python3 \"$CLAUDE_PROJECT_DIR/tools/agent_policy.py\" claude", "timeout": 30}]
+      }
+    ]
+  }
+}
