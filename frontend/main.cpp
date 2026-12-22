@@ -15213,8 +15213,8 @@ int main(int argc, char** argv)
                 static int toldRefresh = 1, toldFrames = 0;
                 if (paceRefresh != toldRefresh || speed != toldFrames)
                 {
-                    fprintf(stderr, "[ff] %d refreshes a picture, %d frames, the speed set %d: the DS ran %.1f fps, pictures %.1f ms apart, a shown frame cost %.1f ms, a drawn one %.1f, a hidden one %.1f\n",
-                        paceRefresh, speed, target, paceSeen, pacePicMean, ffShownMs, ffDrawnMs, ffHiddenMs);
+                    fprintf(stderr, "[ff] frame=%u %d refreshes a picture, %d frames, the speed set %d: the DS ran %.1f fps, pictures %.1f ms apart, a shown frame cost %.1f ms, a drawn one %.1f, a hidden one %.1f\n",
+                        frame, paceRefresh, speed, target, paceSeen, pacePicMean, ffShownMs, ffDrawnMs, ffHiddenMs);
                     toldRefresh = paceRefresh;
                     toldFrames = speed;
                 }
