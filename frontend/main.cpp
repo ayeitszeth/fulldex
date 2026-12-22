@@ -110,6 +110,7 @@
 #include "auto_state.h"
 #include "CRC32.h"
 #include "rewind_history.h"
+#include "hitch_watch.h"
 #include "screen_effect.h"
 #include "state_preview.h"
 #include "android_second_screen.h"
@@ -11582,6 +11583,10 @@ int main(int argc, char** argv)
         if (!timingFile) fprintf(stderr, "cannot write %s\n", opt.timing.c_str());
         else fprintf(timingFile, "frame,total,input,emulate,scene,compose,present,wait,wait_3d,wait_wide,wide_lines,shot\n");
     }
+    const bool hitchBubble = getenv("SSR_HITCH_BUBBLE") != nullptr;
+    HitchWatch hitchWatch;
+    std::string hitchText;
+    uint32_t hitchAt = 0;
     uint64_t timingWait3D = 0, timingWaitWide = 0;
     bool timingShot = false, timingStarted = false;
     auto perfMark = [&](int phase) {
@@ -12589,6 +12594,13 @@ int main(int argc, char** argv)
             const double t = perfNow();
             SsrThreadStats& ts = SsrStats();
             const uint64_t w3 = ts.Wait3DNs.load(), ww = ts.WaitWideNs.load();
+            if (hitchBubble && timingStarted)
+                if (const auto found = hitchWatch.Add(frame, t - perfFrameStart))
+                {
+                    hitchText = found == HitchWatch::HITCH ? "Hitch detected: " + std::to_string((int)std::lround(t - perfFrameStart)) + " ms"
+                        : "Slowdown detected";
+                    hitchAt = SDL_GetTicks();
+                }
             if (timingStarted)
                 fprintf(timingFile, "%u,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%d,%d\n", frame, t - perfFrameStart,
                     perfFrame[0], pipelined ? emuMs : perfFrame[1], perfFrame[2], perfFrame[3], perfFrame[4], perfFrame[5],
@@ -18354,6 +18366,22 @@ int main(int argc, char** argv)
             canvas.Fill(tx, ty, tw, 13 * sc, ((0xC0 * fade / 255) << 24));
             canvas.Text(tx + 4 * sc, ty + 3 * sc, toast, sc, (fade << 24) | 0xFFFFFF);
             overlayUsed = true;
+        }
+        if (!hitchText.empty())
+        {
+            const uint32_t shown = SDL_GetTicks() - hitchAt;
+            if (shown >= 2500) hitchText.clear();
+            else if (!menu.open)
+            {
+                const float k = std::max(0.5f, outH / 720.0f);
+                auto K = [&](float v) { return (int)std::lround(v * k); };
+                const uint32_t fade = shown > 2000 ? (2500 - shown) * 255 / 500 : 255;
+                const int px = K(18), bw = SettingsArt::W(hitchText, px, true) + K(32), bh = K(40);
+                const int bx = K(16), by = outH - bh - K(16);
+                Glass::Round(canvas, bx, by, bw, bh, bh * 0.5f, ((0xEB * fade / 255) << 24) | 0x1E222B, ((0x3D * fade / 255) << 24) | 0xFFFFFF, std::max(1.0f, k));
+                SettingsArt::T(canvas, bx + K(16), by + K(26), hitchText, px, (fade << 24) | 0xFFD75E, true);
+                overlayUsed = true;
+            }
         }
         // (An achievement's celebration: its badge, title, points and rarity; or the game mastered.
         // One at a time, sliding up from the bottom, fading in and out.)
