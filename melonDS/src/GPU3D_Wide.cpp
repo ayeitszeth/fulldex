@@ -179,7 +179,7 @@ struct WideAccess
     using ExtraLayout = std::tuple<GPU3D*, int, int, float, float, float, float, bool, int>;
     static inline ExtraLayout ExtraPairLayout, ExtraPendingLayout, ExtraPreviousLayout;
     static inline u64 ExtraPairVBlank = 0;
-    static inline bool ExtraMidpointDrawn = false, PendingExtra = false;
+    static inline bool ExtraMidpointDrawn = false, ExtraMidpointOnly = false, PendingExtra = false;
 
     static ExtraLayout CurrentExtraLayout()
     {
@@ -210,6 +210,7 @@ struct WideAccess
         ExtraPreviousLayout = {};
         ExtraPairVBlank = 0;
         ExtraMidpointDrawn = false;
+        ExtraMidpointOnly = false;
     }
 
     // The three pictures that take turns (see WideState::Front): drawn into Bufs[Next], which is
@@ -1003,7 +1004,7 @@ struct WideAccess
         g.CurPolygonRAM = savedPolygonRAM;
     }
 
-    static void BuildExtraList(int index, GPU3D& g, s64 xnum, s64 xden, float view, int battleEntryWidth,
+    static void BuildExtraList(int index, int fraction, GPU3D& g, s64 xnum, s64 xden, float view, int battleEntryWidth,
         const std::vector<GPU3D::RawPolygon>& cur, const std::vector<GPU3D::RawPolygon>& prev, const Pairing& pairing)
     {
         ExtraGeometry& extra = ExtraLists[index];
@@ -1017,7 +1018,7 @@ struct WideAccess
         }
         u32 matched;
         Replay(g, true, xnum, xden, extra.Vertices.data(), extra.Polygons.data(), extra.List.data(), extra.Count,
-            matched, cur, prev, MaxPolygons, MaxVertices, &pairing, battleEntryWidth, 1 + index * 2);
+            matched, cur, prev, MaxPolygons, MaxVertices, &pairing, battleEntryWidth, fraction);
         ExtendToEdges(extra.List.data(), extra.Count, view, true);
     }
 
@@ -1056,7 +1057,7 @@ struct WideAccess
         static inline Job Jobs[3];
         static inline Pairing Shared;
         static inline bool Paired; // pairs are being worked out for this frame
-        static inline bool BuildExtras;
+        static inline bool BuildExtras, BuildMidpoint;
         static inline std::vector<GPU3D::RawPolygon> Cur, Prev;
         static inline s64 XNum = 1, XDen = 1;
         static inline float View = 256;
@@ -1099,14 +1100,15 @@ struct WideAccess
                 Replay(*Jobs[1].Engine, true, XNum, XDen, VtxInterp.data(), PolyInterp.data(), ListInterp.data(), NumInterp, matched,
                     Cur, Prev, MaxPolygons, MaxVertices, &Shared, BattleEntryWidth);
                 ExtendToEdges(ListInterp.data(), NumInterp, View, true);
-                if (BuildExtras) BuildExtraList(0, *Jobs[1].Engine, XNum, XDen, View, BattleEntryWidth, Cur, Prev, Shared);
+                if (BuildExtras) BuildExtraList(0, 1, *Jobs[1].Engine, XNum, XDen, View, BattleEntryWidth, Cur, Prev, Shared);
             }
             else
             {
                 Replay(*Jobs[2].Engine, false, XNum, XDen, VtxReal.data(), PolyReal.data(), ListReal.data(), NumReal, matched,
                     Cur, Prev, MaxPolygons, MaxVertices, nullptr, BattleEntryWidth);
                 ExtendToEdges(ListReal.data(), NumReal, View, false);
-                if (BuildExtras) BuildExtraList(1, *Jobs[2].Engine, XNum, XDen, View, BattleEntryWidth, Cur, Prev, Shared);
+                if (BuildMidpoint) BuildExtraList(0, 2, *Jobs[2].Engine, XNum, XDen, View, BattleEntryWidth, Cur, Prev, Shared);
+                else if (BuildExtras) BuildExtraList(1, 3, *Jobs[2].Engine, XNum, XDen, View, BattleEntryWidth, Cur, Prev, Shared);
             }
         }
         // Waits for the in-between frame's pairs (0), also its lists (1), or everything (2).
@@ -1122,7 +1124,7 @@ struct WideAccess
                 return true;
             });
         }
-        static void Start(GPU3D& g, bool interpolate, s64 xnum, s64 xden, float view, bool buildExtras)
+        static void Start(GPU3D& g, bool interpolate, s64 xnum, s64 xden, float view, bool buildExtras, bool midpointOnly)
         {
             Join(2);
             WideGpuSendJoin(1); // (still sending a picture from the lists about to be rebuilt)
@@ -1143,6 +1145,7 @@ struct WideAccess
                 std::lock_guard<std::mutex> lock(Mutex);
                 Paired = interpolate && !Prev.empty();
                 BuildExtras = Paired && buildExtras;
+                BuildMidpoint = midpointOnly;
                 for (int i = 0; i < 3; i++)
                 {
                     Job& j = Jobs[i];
@@ -1150,7 +1153,7 @@ struct WideAccess
                     j.Engine->FlushAttributes = g.FlushAttributes;
                     j.Engine->ZeroDotWLimit = g.ZeroDotWLimit;
                     j.Interpolate = i < 2;
-                    j.Busy = i == 2 || Paired;
+                    j.Busy = i == 2 || Paired || (i == 0 && BuildMidpoint);
                     j.Started = false;
                 }
             }
@@ -1199,7 +1202,7 @@ struct WideAccess
 #ifdef __SWITCH__
         const bool on = env != 0;
 #else
-        const bool on = env == 1;
+        const bool on = env == 1 || (env < 0 && Wide.ExtraBattleFramesEnabled);
 #endif
         if (!on) return false;
 #ifdef OGLRENDERER_ENABLED
@@ -1214,8 +1217,10 @@ struct WideAccess
     {
         const bool canDrawExtra = CanDrawExtra(g);
         const ExtraLayout layout = canDrawExtra ? CurrentExtraLayout() : ExtraLayout{};
-        const bool buildExtras = interpolate && canDrawExtra && layout == ExtraPreviousLayout &&
+        const bool battleMidpoint = Wide.ExtraBattleFramesEnabled && g.VBlankCount - g.LastFlushVBlank == 1;
+        const bool buildExtras = (interpolate || battleMidpoint) && canDrawExtra && layout == ExtraPreviousLayout &&
             !g.RawCurrent.empty() && !g.RawPrevious.empty();
+        ExtraMidpointOnly = buildExtras && battleMidpoint;
         ExtraPreviousLayout = layout;
         ExtraPairVBlank = buildExtras ? g.VBlankCount : 0;
         ExtraMidpointDrawn = false;
@@ -1255,7 +1260,7 @@ struct WideAccess
         if (rc_wide_render_skip) return;
         if (ListsOnHelper())
         {
-            ListHelper::Start(g, interpolate, xnum, xden, view, buildExtras);
+            ListHelper::Start(g, interpolate, xnum, xden, view, buildExtras, ExtraMidpointOnly);
             return;
         }
         ListHelper::Stop();
@@ -1264,7 +1269,13 @@ struct WideAccess
             g.RawPrevious, MaxPolygons, MaxVertices, nullptr, Wide.BattleEntryWidth);
         ExtendToEdges(ListReal.data(), NumReal, view, false);
         NumInterp = 0;
-        if (interpolate)
+        if (ExtraMidpointOnly)
+        {
+            static thread_local Pairing pairing;
+            Pair(g.RawCurrent, g.RawPrevious, true, pairing);
+            BuildExtraList(0, 2, g, xnum, xden, view, Wide.BattleEntryWidth, g.RawCurrent, g.RawPrevious, pairing);
+        }
+        else if (interpolate)
         {
             const Pairing* shared = DirectPairingOwner == &g ? &DirectPairing : nullptr;
             Replay(g, true, xnum, xden, VtxInterp.data(), PolyInterp.data(), ListInterp.data(), NumInterp, matched,
@@ -1272,8 +1283,8 @@ struct WideAccess
             ExtendToEdges(ListInterp.data(), NumInterp, view, true);
             if (buildExtras && shared)
             {
-                BuildExtraList(0, g, xnum, xden, view, Wide.BattleEntryWidth, g.RawCurrent, g.RawPrevious, *shared);
-                BuildExtraList(1, g, xnum, xden, view, Wide.BattleEntryWidth, g.RawCurrent, g.RawPrevious, *shared);
+                BuildExtraList(0, 1, g, xnum, xden, view, Wide.BattleEntryWidth, g.RawCurrent, g.RawPrevious, *shared);
+                BuildExtraList(1, 3, g, xnum, xden, view, Wide.BattleEntryWidth, g.RawCurrent, g.RawPrevious, *shared);
             }
             else ExtraPairVBlank = 0;
         }
@@ -1887,8 +1898,10 @@ struct WideAccess
         }
         else if (Dirty || NeedReal || Wide.FrontW != Wide.Width || Wide.FrontH != Wide.Height)
         {
-            const bool pairedReal = fromPair && ExtraMidpointDrawn && g.VBlankCount == ExtraPairVBlank + 1;
-            Draw(gpu, listsLater ? nullptr : ListReal.data(), listsLater ? 0 : NumReal, pairedReal ? &ExtraLists[1] : nullptr);
+            const bool pairedReal = fromPair && (ExtraMidpointOnly ? g.VBlankCount == ExtraPairVBlank :
+                ExtraMidpointDrawn && g.VBlankCount == ExtraPairVBlank + 1);
+            const auto* extra = pairedReal ? &ExtraLists[ExtraMidpointOnly ? 0 : 1] : nullptr;
+            Draw(gpu, listsLater ? nullptr : ListReal.data(), listsLater ? 0 : NumReal, extra);
             ExtraMidpointDrawn = false;
             NeedReal = false;
             Dirty = false;
