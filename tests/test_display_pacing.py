@@ -171,6 +171,7 @@ static void PaceOld()
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+static unsigned frame = 0;
 static double Clock = 0; // (ms)
 static double perfNow() { return Clock; }
 static struct { int fastSpeed = 8; } cfg;
@@ -250,6 +251,7 @@ int main(int argc, char** argv)
         const double grid = paceTime * 1000.0 * ffRefreshes;
         Clock += std::max(cost, grid);
         paceFrames += n;
+        frame += n;
         auto ema = [](double& v, double x) { v = v > 0 ? v * 0.9 + 0.1 * x : x; };
         ema(ffShownMs, c.shown * sc);
         ema(ffDrawnMs, c.drawn * sc);

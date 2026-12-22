@@ -26,8 +26,7 @@ PHASES = ('input', 'emulate', 'scene', 'compose', 'present', 'wait')
 WARMUP = 120
 EVENT = re.compile(r'^\[(auto-state|battle-retry|undo-turn)\] (?:writing|saved|kept) frame=(\d+)')
 FAST = re.compile(r'^\[ff\] frame=(\d+) (\d+) refreshes a picture')
-TICK = 1000 / 59.8261
-HALVED = 'fast forward showing 30 pictures a second'
+HALVED = 'fast forward holding pictures for two pacing intervals'
 LAG = re.compile(r"^\[60fps\] vblank (\d+): .*3D frame took (\d+) display frames")
 
 
@@ -39,6 +38,8 @@ def read_rows(path):
             try:
                 r = {k: float(raw[k]) for k in ('total', 'wait_3d', 'wait_wide') + PHASES}
                 r['frame'] = int(raw['frame'])
+                if 'ff_target_ms' in raw:
+                    r['ff_target_ms'] = float(raw['ff_target_ms'])
             except (TypeError, ValueError):
                 continue
             step = r['frame'] - last if last is not None else 0
@@ -66,12 +67,15 @@ def read_log(path):
 
 def mark_halved(rows, fast):
     """The pictures fast forward held for two refreshes on purpose: it said so last, and they took just that."""
+    normal = [r['total'] for r in rows if 'ff_target_ms' not in r and r['step'] == 1]
+    legacy_target = 2 * statistics.median(normal) if normal and fast else 0.0
     changes, refreshes = deque(fast), 1
     for r in rows:
         before = refreshes
         while changes and changes[0][0] < r['frame']:
             refreshes = changes.popleft()[1]
-        r['halved'] = 2 in (before, refreshes) and abs(r['total'] - 2 * TICK) < 1
+        target = r.get('ff_target_ms', legacy_target if 2 in (before, refreshes) else 0.0)
+        r['halved'] = target > 0 and abs(r['total'] - target) < 1
 
 
 def analyse(rows, events, fast=()):
@@ -104,7 +108,12 @@ def analyse(rows, events, fast=()):
     hitches = []
     for r in rows:
         u = usual.get(r['step'])
-        if u and r['total'] > max(1.5 * u['total'], u['total'] + 8):
+        if not u:
+            continue
+        threshold = 1.5 * u['total']
+        if not r['halved']:
+            threshold = max(threshold, u['total'] + 8)
+        if r['total'] > threshold:
             hitches.append(dict(r, lost=r['total'] - u['total'], cause=cause(r, u)))
 
     slow, window, run = [], deque(maxlen=30), None
@@ -245,15 +254,16 @@ def selftest():
     with tempfile.TemporaryDirectory() as d:
         d = Path(d)
         head = 'frame,total,input,emulate,scene,compose,present,wait,wait_3d,wait_wide,wide_lines,shot\n'
+        tick = 1000 / 60
         rows = []
         for f in range(1000, 3000):
-            emulate, present, other = 2, 12, 0
+            emulate, present, other = 2, tick - 4, 0
             if f == 1501: emulate = 30
             if f == 1700: other = 40
             if f == 1810: present = 50
             if 2200 <= f < 2300: emulate = 20
-            if 2500 <= f < 2541: present = 2 * TICK - 4
-            if f == 2700: present = 2 * TICK - 4
+            if 2500 <= f < 2541: present = 2 * tick - 4
+            if f == 2700: present = 2 * tick - 4
             rows.append(f'{f},{emulate + present + 2 + other},0,{emulate},0,2,{present},0,0,0,720,0\n')
         (d / 'frames.csv').write_text(head + ''.join(rows) + '3000,1')
         (d / 'game.log').write_text('[auto-state] writing frame=1700\n'
@@ -271,6 +281,18 @@ def selftest():
         assert set(found) - set(range(2200, 2300)) - set(range(2500, 2541)) == {1501, 1700, 1810, 2700}, found
         assert [s['phase'] for s in slow] == ['emulate', HALVED], slow
         assert 'frame 1900 (5)' in report(d), report(d)
+        base = dict.fromkeys(PHASES + ('other', 'wait_3d', 'wait_wide'), 0)
+        rows = [
+            dict(base, frame=f, step=1, total=1000 / 120, ff_target_ms=0)
+            for f in range(200)
+        ]
+        rows.extend([
+            dict(base, frame=200, step=1, total=16.5, ff_target_ms=1000 / 60),
+            dict(base, frame=201, step=1, total=1000 / 60, ff_target_ms=0),
+            dict(base, frame=202, step=1, total=26, ff_target_ms=1000 / 60),
+        ])
+        hitches, _ = analyse(rows, {}, [(199, 2)])
+        assert [h['frame'] for h in hitches if h['cause'] == HALVED] == [200], hitches
     print('ok')
 
 

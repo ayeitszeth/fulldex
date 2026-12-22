@@ -11580,7 +11580,7 @@ int main(int argc, char** argv)
     {
         timingFile = fopen(opt.timing.c_str(), "w");
         if (!timingFile) fprintf(stderr, "cannot write %s\n", opt.timing.c_str());
-        else fprintf(timingFile, "frame,total,input,emulate,scene,compose,present,wait,wait_3d,wait_wide,wide_lines,shot\n");
+        else fprintf(timingFile, "frame,total,input,emulate,scene,compose,present,wait,wait_3d,wait_wide,wide_lines,shot,ff_target_ms\n");
     }
     uint64_t timingWait3D = 0, timingWaitWide = 0;
     bool timingShot = false, timingStarted = false;
@@ -12590,9 +12590,13 @@ int main(int argc, char** argv)
             SsrThreadStats& ts = SsrStats();
             const uint64_t w3 = ts.Wait3DNs.load(), ww = ts.WaitWideNs.load();
             if (timingStarted)
-                fprintf(timingFile, "%u,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%d,%d\n", frame, t - perfFrameStart,
+            {
+                const double picturePeriod = syncToDisplay ? refreshPeriod * refreshesPerFrame : paceTime;
+                const double fastTargetMs = ffRefreshes > 1 ? picturePeriod * ffRefreshes * 1000.0 : 0.0;
+                fprintf(timingFile, "%u,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%d,%d,%.3f\n", frame, t - perfFrameStart,
                     perfFrame[0], pipelined ? emuMs : perfFrame[1], perfFrame[2], perfFrame[3], perfFrame[4], perfFrame[5],
-                    (w3 - timingWait3D) / 1e6, (ww - timingWaitWide) / 1e6, WideLinesNow, timingShot ? 1 : 0);
+                    (w3 - timingWait3D) / 1e6, (ww - timingWaitWide) / 1e6, WideLinesNow, timingShot ? 1 : 0, fastTargetMs);
+            }
             timingWait3D = w3;
             timingWaitWide = ww;
             for (double& a : perfFrame) a = 0;
