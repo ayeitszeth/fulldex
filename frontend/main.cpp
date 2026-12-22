@@ -11769,7 +11769,8 @@ int main(int argc, char** argv)
         }
     });
 #endif
-    int emuSpeed = 1, emuGot = 0;
+    int emuSpeed = 1, emuPlaybackSpeed = 1, emuGot = 0;
+    bool fast120Active = false;
     // SPEED UP WAITS: how many frames in a row the game has read no buttons (melonDS's lag frames):
     // busy working something out or loading, with nothing moving. Heartfelt Gold's double battles
     // read the cartridge for every choice the other side's Pokémon make, about 160 frames each.
@@ -11816,7 +11817,7 @@ int main(int argc, char** argv)
     auto runFrames = [&]() {
         const double t0 = perfNow();
         int filled = 0;
-        if (ffMusicWanted && FfMusic::UseFor(emuSpeed, emuBusyOnly, emuTapSlow) && gameMusic.musicOn && !gameMusic.streamChannels)
+        if (ffMusicWanted && FfMusic::UseFor(emuPlaybackSpeed, emuBusyOnly, emuTapSlow) && gameMusic.musicOn && !gameMusic.streamChannels)
         {
             // (Another song, or the song stopped: the copy ends, and a new one starts a few frames
             // on, once the sound processor has taken the command.)
@@ -11916,7 +11917,7 @@ int main(int argc, char** argv)
             }
             // (With what runs after the frame for each one, above: all of it is paid again for
             // each frame a picture holds.)
-            if (emuSpeed > 1)
+            if (!fast120Active && emuSpeed > 1)
             {
                 double& part = i == emuSpeed - 1 ? ffShownMs : i == drawAt ? ffDrawnMs : ffHiddenMs;
                 const double ms = perfNow() - f0;
@@ -11987,6 +11988,13 @@ int main(int argc, char** argv)
     int fps120Display = -1, fps120Hz = 0;
     uint32_t fps120DisplayChecked = 0, fps120Since = 0;
     unsigned fps120Base = 0, fps120Extra = 0, fps120Candidates = 0, fps120Late = 0, fps120Overruns = 0, fps120Ticks = 0;
+    bool fast120OddTick = false;
+    uint64_t fast120WindowStart = 0, fast120RetryAt = 0;
+    unsigned fast120WindowPictures = 0;
+    auto picturePeriod = [&]() {
+        const double base = syncToDisplay ? refreshPeriod * refreshesPerFrame : paceTime;
+        return fast120Active ? base * 0.5 : base;
+    };
     uint64_t lastExtraSource = 0;
     std::string_view lastExtraScene;
     int lastExtraWidth = 0, lastExtraHeight = 0;
@@ -12009,6 +12017,8 @@ int main(int argc, char** argv)
         fps120DisplayReady = false;
         lastExtraSource = 0;
         extraBlockedUntil = 0;
+        fast120RetryAt = fast120WindowStart = 0;
+        fast120WindowPictures = 0;
         if (melonDS::Wide.ExtraFramesEnabled) melonDS::WideResetExtraFrames();
         SDL_RendererInfo info {};
         if (SDL_GetRendererInfo(renderer, &info) != 0 || !info.name) return;
@@ -12506,17 +12516,17 @@ int main(int argc, char** argv)
                 // up to a quarter of a frame back from the next one, so that frames a little late
                 // and a little early in turn still average out to full speed, but a longer stall
                 // is not won back.
-                const uint64_t carry = (uint64_t)(paceTime * perfFreq / 4);
+                const uint64_t carry = (uint64_t)(picturePeriod() * perfFreq / 4);
                 if (now - nextTick > carry) nextTick = now - carry;
             }
-            nextTick += (uint64_t)(paceTime * ffRefreshes * perfFreq);
+            nextTick += (uint64_t)(picturePeriod() * ffRefreshes * perfFreq);
             perfMark(4);
         }
         // How evenly the frames are handed to the screen, for the timing lines: gaps between
         // them of more than the refresh they are paced at, a millisecond over (a frame takes
         // 16.7). (Taken before presenting: how long that takes depends on the screen's own
         // refresh.)
-        const double shownAt = paceTime * ffRefreshes + 0.0008;
+        const double shownAt = picturePeriod() * ffRefreshes + 0.0008;
         {
             const uint64_t t = SDL_GetPerformanceCounter();
             if (lastShownAt && !j.wantShot)
@@ -12528,6 +12538,19 @@ int main(int argc, char** argv)
         }
         const double presentFrom = perfNow();
         SDL_RenderPresent(renderer);
+        if (fast120Active && pace)
+        {
+            const uint64_t now = SDL_GetPerformanceCounter();
+            if (!fast120WindowStart)
+                fast120WindowStart = now;
+            else if (++fast120WindowPictures == 60)
+            {
+                if (now - fast120WindowStart > picturePeriod() * perfFreq * fast120WindowPictures * 1.12)
+                    fast120RetryAt = now + 3 * perfFreq;
+                fast120WindowStart = now;
+                fast120WindowPictures = 0;
+            }
+        }
         // (The picture's work counted from here: with the screen's refresh as the clock, Present
         // waits for it, which is not work; else Present's own time is.)
         pictureWorkFrom = syncToDisplay ? perfNow() : presentFrom;
@@ -12605,12 +12628,13 @@ int main(int argc, char** argv)
             if (lastRefresh && blocked > 0.0005)
             {
                 const double observed = (double)(returned - lastRefresh) / perfFreq;
-                const double expected = refreshPeriod * refreshesPerFrame;
+                const double pictureRefreshes = fast120Active ? refreshesPerFrame * 0.5 : refreshesPerFrame;
+                const double expected = refreshPeriod * pictureRefreshes;
                 // A missed refresh comes back as about two periods: leave the measure as it is
                 // and take the next deadline from the refresh we actually met.
                 if (expected > 0 && observed > expected - 0.0015 && observed < expected + 0.0015)
                 {
-                    refreshPeriod += (observed / refreshesPerFrame - refreshPeriod) * 0.05;
+                    refreshPeriod += (observed / pictureRefreshes - refreshPeriod) * 0.05;
                     if (++refreshSamples == 90)
                         fprintf(stderr, "[display] following the screen at %.3f Hz, %d refresh%s a picture\n",
                             1.0 / refreshPeriod, refreshesPerFrame, refreshesPerFrame == 1 ? "" : "es");
@@ -12619,7 +12643,7 @@ int main(int argc, char** argv)
             lastRefresh = returned;
             // 2 ms early when Present itself waits out that last bit, so a late wake still
             // meets this refresh. When Present does not wait, the whole refresh is left.
-            double untilNext = refreshPeriod * refreshesPerFrame * ffRefreshes;
+            double untilNext = picturePeriod() * ffRefreshes;
             if (blocked > 0.0005) untilNext -= 0.002;
             if (untilNext < 0.002) untilNext = 0.002;
             nextTick = returned + (uint64_t)(untilNext * (double)perfFreq);
@@ -12787,8 +12811,7 @@ int main(int argc, char** argv)
                 }
             if (timingStarted)
             {
-                const double picturePeriod = syncToDisplay ? refreshPeriod * refreshesPerFrame : paceTime;
-                const double fastTargetMs = ffRefreshes > 1 ? picturePeriod * ffRefreshes * 1000.0 : 0.0;
+                const double fastTargetMs = ffRefreshes > 1 ? picturePeriod() * ffRefreshes * 1000.0 : 0.0;
                 fprintf(timingFile, "%u,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%d,%d,%.3f\n", frame, t - perfFrameStart,
                     perfFrame[0], pipelined ? emuMs : perfFrame[1], perfFrame[2], perfFrame[3], perfFrame[4], perfFrame[5],
                     (w3 - timingWait3D) / 1e6, (ww - timingWaitWide) / 1e6, WideLinesNow, timingShot ? 1 : 0, fastTargetMs);
@@ -12903,7 +12926,7 @@ int main(int argc, char** argv)
                 if (shownGaps)
                 {
                     snprintf(extra, sizeof(extra), "; shown over %.1f ms after the last: %llu of %llu",
-                        (paceTime * ffRefreshes + 0.0008) * 1000.0, (unsigned long long)shownGapsLong, (unsigned long long)shownGaps);
+                        (picturePeriod() * ffRefreshes + 0.0008) * 1000.0, (unsigned long long)shownGapsLong, (unsigned long long)shownGaps);
                     tail += extra;
                     shownGaps = shownGapsLong = 0;
                 }
@@ -15244,6 +15267,8 @@ int main(int argc, char** argv)
         // count here chose it.)
         static FastForwardWindow paceWindow;
         const bool paceWasOn = paceWindow.Next(perfNow());
+        bool fast120Requested = false;
+        if (!fastRequested && !busyFast) fast120RetryAt = 0;
         if (!paused && ((fastRequested && (!cfg.smartFast || ((pokeActions.Flags() & PK_NDS_FIELD_SCREEN) && !(pokeActions.Flags() & (PK_NDS_FIELD_LOCKED|PK_NDS_FIELD_TEXT))) || ((pokeActions.Flags() & PK_NDS_FIELD_BATTLE) && !(pokeActions.Flags() & PK_NDS_FIELD_BATTLE_INPUT)) || (!pokeActions.Supported() && (ffInBattle || lastFieldForSpeed)))) || busyFast))
         {
             const int target = std::max(2, cfg.fastSpeed);
@@ -15259,7 +15284,12 @@ int main(int argc, char** argv)
 #else
             const bool spaced = !ahead && !swapPaced;
 #endif
-            if (!spaced)
+            fast120Requested = spaced && fps120DisplayReady && cfg.fps60 && !opt.lockstep &&
+                cfg.slowDivisor <= 1 && (!syncToDisplay || refreshesPerFrame % 2 == 0) &&
+                SDL_GetPerformanceCounter() >= fast120RetryAt;
+            if (fast120Requested)
+                speed = target;
+            else if (!spaced)
             {
                 speed = ffFrameMs > 0 && !opt.headless ? std::clamp((int)(33.3 / ffFrameMs), 2, target) : target;
                 ffRefreshes = 1;
@@ -15428,7 +15458,7 @@ int main(int argc, char** argv)
                 speed = target;
                 ffRefreshes = 1;
             }
-            if (halfRate3D && (speed & 1)) speed--;
+            if (!fast120Requested && halfRate3D && (speed & 1)) speed--;
         }
         // With Smart Fast only, a new direction runs normally for its first quarter second. The
         // games repeat a held direction in menus after a few frames: at 4x a quick tap lasted
@@ -15455,6 +15485,17 @@ int main(int argc, char** argv)
             // fast forward held on its button, where a quick tap in a menu would otherwise move two or three places.)
             if (FastForwardTapBrake(cfg.smartFast, dirs != 0, freeWalk, fastLock, now - dirSince, speed)) { speed = 1; ffTapSlow = true; paceWindow.counting = false; }
             if (speed == 1) ffRefreshes = 1;
+        }
+        const bool nextFast120 = fast120Requested && speed > 1;
+        if (fast120Active != nextFast120)
+        {
+            fast120WindowStart = 0;
+            fast120WindowPictures = 0;
+            fast120OddTick = false;
+            fast120Active = nextFast120;
+            if (fps120Diag)
+                fprintf(stderr, "[fps120] fast forward: %s at frame %u\n",
+                    fast120Active ? "120 FPS cadence" : "regular cadence", frame);
         }
         {
             static const bool traceFast = getenv("SSR_FAST_TRACE") != nullptr;
@@ -16911,7 +16952,13 @@ int main(int argc, char** argv)
             if (touching) nds->TouchScreen((u16)touchX, (u16)touchY);
             else nds->ReleaseScreen();
 
+            emuPlaybackSpeed = speed;
             emuSpeed = speed;
+            if (fast120Active)
+            {
+                emuSpeed = (speed + (fast120OddTick ? 1 : 0)) / 2;
+                fast120OddTick = !fast120OddTick;
+            }
             emuTapSlow = ffTapSlow;
             emuBusyOnly = busyFast && !fastRequested;
             ffMusicWanted = !boundlessPresentation && FfMusic::Supported() && !cfg.ffMute && !cfg.ffMusicFast && !opt.lockstep;
@@ -16924,7 +16971,7 @@ int main(int argc, char** argv)
             if (ffMusicWanted) ffMusic.Prepare(*nds);
 #endif
             // (No in-between frames while fast forwarding: only one frame in several is shown.)
-            nds->GPU.GPU3D.InterpolationEnabled = cfg.fps60 && !opt.lockstep && speed == 1;
+            nds->GPU.GPU3D.InterpolationEnabled = cfg.fps60 && !opt.lockstep && (speed == 1 || (fast120Active && speed == 2));
             enableExtraFrames(speed == 1);
             if (ahead)
             {
@@ -16989,7 +17036,7 @@ int main(int argc, char** argv)
             {
                 runFrames();
                 if (pipelined) perfEmu += emuMs;
-                ffPictureTimed = !pipelined && emuSpeed > 1;
+                ffPictureTimed = !pipelined && !fast120Active && emuSpeed > 1;
             }
             got = emuGot;
 #ifdef __ANDROID__
@@ -17002,7 +17049,7 @@ int main(int argc, char** argv)
             perfDsFrames += emuSpeed;
             if (fps120Diag) fps120Ticks += emuSpeed;
             paceWindow.Ran(emuSpeed);
-            if (emuSpeed > 1) ffFrameMs = ffFrameMs > 0 ? ffFrameMs * 0.8 + 0.2 * emuMs / emuSpeed : emuMs / emuSpeed;
+            if (!fast120Active && emuSpeed > 1) ffFrameMs = ffFrameMs > 0 ? ffFrameMs * 0.8 + 0.2 * emuMs / emuSpeed : emuMs / emuSpeed;
             // (Silent while the C-Gear's question is answered unseen.)
             if (cgearHidden && got > 0) std::fill(audioBuf.begin(), audioBuf.begin() + (size_t)got * 2, (int16_t)0);
         }
@@ -17836,6 +17883,7 @@ int main(int argc, char** argv)
             }
         }
 
+        const double audioPictureTime = fast120Active ? picturePeriod() : frameTime * ffRefreshes;
         const bool steadyMusic = FfMusic::UseFor(speed, busyFast && !fastRequested, ffTapSlow) && emuMusicOn && !cfg.ffMusicFast;
         if (steadyMusic)
         {
@@ -17849,7 +17897,7 @@ int main(int argc, char** argv)
             // (FAST FORWARD MUSIC: SPED UP, asked for on Discord: everything the frames made, squeezed into the time one
             // picture is shown, higher and quicker, as other emulators play it; the sound effects stay with the picture.)
             if (!ffAudio.Empty()) ffAudio.Clear();
-            const int want = std::clamp((int)(frameTime * ffRefreshes * 48000 + 0.5), 1, (int)(audioBuf.size() / 2));
+            const int want = std::clamp((int)(audioPictureTime * 48000 + 0.5), 1, (int)(audioBuf.size() / 2));
             if (got > 1 && got != want)
             {
                 static std::vector<int16_t> squeeze;
@@ -17866,12 +17914,12 @@ int main(int argc, char** argv)
             }
         }
         else if (speed > 1 && boundlessPresentation)
-            got = boundlessAudio.Pull(audioBuf.data(), got, frameTime * ffRefreshes, 48000);
+            got = boundlessAudio.Pull(audioBuf.data(), got, audioPictureTime, 48000);
         else if (speed > 1)
         {
             ffAudio.Push(audioBuf.data(), got, 48000);
             // (As long as the picture is shown: at two refreshes a picture, one frame's sound left the queue empty half the time.)
-            got = ffAudio.Pull(audioBuf.data(), frameTime * ffRefreshes, 48000, (int)(audioBuf.size() / 2));
+            got = ffAudio.Pull(audioBuf.data(), audioPictureTime, 48000, (int)(audioBuf.size() / 2));
         }
         else if (!ffAudio.Empty()) ffAudio.Clear();
 

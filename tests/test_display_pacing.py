@@ -11,6 +11,7 @@ class DisplayPacingTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which('c++'), 'C++ compiler required')
     def test_present_deadlines_with_ignored_and_working_vsync(self):
         source = (ROOT / 'frontend/main.cpp').read_text()
+        period = source[source.index('    auto picturePeriod ='):source.index('    uint64_t lastExtraSource =')]
         present = source[source.index('    auto presentFrame ='):source.index('    auto drawFrame =')]
         harness = r'''
 #include <algorithm>
@@ -43,6 +44,10 @@ static void Run(bool blocks, bool sync, bool swapAccepted) {
     uint32_t fpsSince = 0;
     double refreshPeriod = 1.0 / 240, paceTime = 1.0 / 59.8261;
     int refreshesPerFrame = 4, ffRefreshes = 1;
+    bool fast120Active = false;
+    uint64_t fast120WindowStart = 0, fast120RetryAt = 0;
+    unsigned fast120WindowPictures = 0;
+    PICTURE_PERIOD
     std::vector<double> presentIntervals;
     void* renderer = nullptr;
     bool ffPictureTimed = false;
@@ -89,6 +94,17 @@ PRESENT
     clockNow += 30000;
     presentFrame(job, true);
     assert(ffPictureMs > 4.9 && ffPictureMs < 5.2);
+    fast120Active = true;
+    for (int i = 0; i < 64; ++i) { clockNow += 2000; presentFrame(job, true); }
+    assert(!fast120RetryAt);
+    gap = nextTick - clockNow;
+    assert(gap > 7900 && gap < 8700);
+    for (int i = 0; i < 120 && !fast120RetryAt; ++i) { clockNow += 12000; presentFrame(job, true); }
+    assert(fast120RetryAt > clockNow);
+    fast120Active = false;
+    presentFrame(job, true);
+    gap = nextTick - clockNow;
+    assert(gap > 15500 && gap < 17500);
 }
 int main() {
     Run(false, true, true);
@@ -96,7 +112,7 @@ int main() {
     Run(false, true, false);
     Run(false, false, false);
 }
-'''.replace('PRESENT', present)
+'''.replace('PRESENT', present).replace('PICTURE_PERIOD', period)
         with tempfile.TemporaryDirectory() as folder:
             cpp = Path(folder) / 'pacing.cpp'
             exe = Path(folder) / 'pacing'
@@ -107,6 +123,7 @@ int main() {
     @unittest.skipUnless(shutil.which('c++'), 'C++ compiler required')
     def test_extra_presents_keep_regular_deadlines_and_recover_from_overruns(self):
         source = (ROOT / 'frontend/main.cpp').read_text()
+        period = source[source.index('    auto picturePeriod ='):source.index('    uint64_t lastExtraSource =')]
         draw = source[source.index('    auto presentFrame ='):source.index('    // One frame further ahead')]
         enable = source[source.index('        auto enableExtraFrames ='):source.index('        if (paused) enableExtraFrames(false);')]
         harness = r'''
@@ -156,6 +173,10 @@ static void Run(int hz, bool battle = false) {
     uint32_t fpsSince = 1000;
     double refreshPeriod = DS120Pacing::RefreshPeriod(hz), paceTime = 1.0 / 59.8261;
     int refreshesPerFrame = 2, ffRefreshes = 1;
+    bool fast120Active = false;
+    uint64_t fast120WindowStart = 0, fast120RetryAt = 0;
+    unsigned fast120WindowPictures = 0;
+    PICTURE_PERIOD
     std::vector<double> presentIntervals;
     void* renderer = nullptr;
     bool ffPictureTimed = false;
@@ -233,7 +254,7 @@ int main() {
         with tempfile.TemporaryDirectory() as folder:
             cpp = Path(folder) / 'extras.cpp'
             exe = Path(folder) / 'extras'
-            cpp.write_text(harness.replace('DRAW_LAMBDAS', draw).replace('ENABLE_LAMBDA', enable))
+            cpp.write_text(harness.replace('DRAW_LAMBDAS', draw).replace('ENABLE_LAMBDA', enable).replace('PICTURE_PERIOD', period))
             subprocess.run(['c++', '-std=c++17', '-I', str(ROOT / 'frontend'), str(cpp), '-o', str(exe)], check=True)
             subprocess.run([str(exe)], check=True)
 
@@ -308,8 +329,8 @@ static void PaceOld()
 static unsigned frame = 0;
 static double Clock = 0; // (ms)
 static double perfNow() { return Clock; }
-static struct { int fastSpeed = 8; } cfg;
-static struct { bool headless = false; } opt;
+static struct { int fastSpeed = 8, slowDivisor = 1; bool fps60 = true; } cfg;
+static struct { bool headless = false, lockstep = false; } opt;
 static bool paused = false, fastRequested = true, ahead = false, swapPaced = false, pipelined = true;
 static double frameTime = 1.0 / 59.8261, paceTime = 1.0 / 59.8261;
 static double ffShownMs = 0, ffDrawnMs = 0, ffHiddenMs = 0, ffMusicMs = 0, ffPictureMs = 0, ffFrameMs = 0;
@@ -345,6 +366,10 @@ OLD
 static void Pace()
 {
     const bool paceWasOn = paceWindow.Next(perfNow());
+    bool fast120Requested = false, fps120DisplayReady = false, syncToDisplay = false;
+    int refreshesPerFrame = 2;
+    uint64_t fast120RetryAt = 0;
+    auto SDL_GetPerformanceCounter = []() { return 0; };
 PACER
 }
 
@@ -402,7 +427,7 @@ int main(int argc, char** argv)
     def test_the_picture_holds_two_refreshes_and_the_frames_give_way(self):
         source = (ROOT / 'frontend/main.cpp').read_text()
         start = source.index('            const int target = std::max(2, cfg.fastSpeed);')
-        endmark = '            if (halfRate3D && (speed & 1)) speed--;\n'
+        endmark = '            if (!fast120Requested && halfRate3D && (speed & 1)) speed--;\n'
         end = source.index(endmark, start) + len(endmark)
         pacer = source[start:end]
         self.assertIn('floorCount', pacer)
