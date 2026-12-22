@@ -126,20 +126,18 @@ cp build-mac/ssrecomp "$APP/Contents/MacOS/pokemon-ds-wide"
 strip -x "$APP/Contents/MacOS/pokemon-ds-wide"
 cp -r "$DATA/funcs" "$APP/Contents/Resources/data/funcs"
 cp LICENSE "$APP/Contents/Resources/LICENSE.txt"
+cp NOTICE "$APP/Contents/Resources/NOTICE.txt"
 cp LICENSE-Noto.txt "$APP/Contents/Resources/LICENSE-Noto.txt"
 cp frontend/fonts/FONT-LICENSES.txt "$APP/Contents/Resources/FONT-LICENSES.txt"
+cp frontend/fonts/DejaVu-font-copyright.txt "$APP/Contents/Resources/DejaVu-font-copyright.txt"
 GBA_DOCS=""
 if [ -n "${SSR_GBA_DIR:-}" ]; then
     MGBA_SRC="${GBAW_MGBA:-${GBAW_WORK:-$HOME/pokemon-gba-wide}/mgba}"
     [ -f "$MGBA_SRC/LICENSE" ] || fail "no mGBA licence in $MGBA_SRC (GBAW_MGBA, or Pokemon GBA Widescreen's setup.sh)"
-    awk -v gba=tools/pc/README-GBA.txt '/^SOURCE AND LICENCE$/ { while ((getline l < gba) > 0) print l } { print }' \
-        tools/pc/README.txt > "$APP/Contents/Resources/README.txt"
     cp "$MGBA_SRC/LICENSE" "$APP/Contents/Resources/LICENSE-mGBA.txt"
     # So a .gba can be opened with the app from the Finder.
     GBA_DOCS="<key>CFBundleDocumentTypes</key><array><dict><key>CFBundleTypeName</key><string>Game Boy Advance ROM</string><key>CFBundleTypeRole</key><string>Viewer</string><key>LSHandlerRank</key><string>Alternate</string><key>LSItemContentTypes</key><array><string>com.github.mamesj.gba-rom</string></array></dict></array>
 <key>UTImportedTypeDeclarations</key><array><dict><key>UTTypeIdentifier</key><string>com.github.mamesj.gba-rom</string><key>UTTypeDescription</key><string>Game Boy Advance ROM</string><key>UTTypeConformsTo</key><array><string>public.data</string></array><key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>gba</string><string>agb</string><string>ips</string></array></dict></dict></array>"
-else
-    cp tools/pc/README.txt "$APP/Contents/Resources/README.txt"
 fi
 ICONKEY=""
 if [ -n "$ICON" ]; then

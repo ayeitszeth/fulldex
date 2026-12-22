@@ -13,7 +13,7 @@ set -euo pipefail
 
 if [ "$(uname -s)" = Darwin ]; then
     echo 'On macOS use: python3 ssrecomp_setup.py --rom /path/to/your-rom.nds' >&2
-    echo 'See README.md for Xcode Command Line Tools and Homebrew prerequisites.' >&2
+    echo 'Install Xcode Command Line Tools and Homebrew before running the setup.' >&2
     exit 1
 fi
 
@@ -76,7 +76,7 @@ The finished program also runs outside the container."
             python-pyelftools wget xz lib32-glibc libpng sdl2 zlib pkgconf)
         echo "(Arch: the multilib repository has to be enabled for lib32-glibc.)"
     else
-        die "Unknown package manager. Install the packages listed under \"Building\" in README.md and run this again."
+        die "Unknown package manager. Install the missing packages listed above and run this again."
     fi
     if [ $AUTO_DEPS -eq 0 ]; then
         echo "This will run:"

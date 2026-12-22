@@ -600,14 +600,7 @@ UPDATE_ASSETS = {   # (system, machine) -> the release file for it
 
 
 def version():
-    """This program's version: the newest released version in its CHANGELOG.md."""
-    path = os.path.join(sys._MEIPASS if FROZEN else HERE, 'project' if FROZEN else '', 'CHANGELOG.md')
-    try:
-        with open(path, encoding='utf-8') as f:
-            m = re.search(r'^## v(\d+(?:\.\d+)*)', f.read(), re.M)
-        return m.group(1) if m else None
-    except OSError:
-        return None
+    return "0.4.2"
 
 
 def version_key(v):

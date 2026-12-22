@@ -26,7 +26,7 @@ OTHER THIRD-PARTY COMPONENTS
 
 FullDex incorporates or builds on other open-source components, including melonDS and mGBA.
 
-See the README, LICENSE and applicable third-party licence notices for additional attribution and licensing information.
+See LICENSE and applicable third-party licence notices for additional attribution and licensing information.
 
 Copyright in third-party code remains with its respective holders.
 
@@ -37,3 +37,16 @@ from PKHeX's data by tools/hub/mkflags.py and tools/hub/mkeggs.py. PKHeX: kwsch 
 https://github.com/kwsch/PKHeX, GPL-3.0.
 3DS emulator POKEMON field tools (emu3ds/field3ds.h, emu3ds/cart3ds.h: the cart RomFS, GARC and code tables after PokeDaisy's RomFs / Gen6Dex / Gen6Code): the games' party and bag structures and addresses after PokeDaisy 1.7.2-beta.1's Gen6Reader.kt, N3dsBag.kt and N3dsParty.kt (GPL-3.0); moves' PP and the names in emu3ds/gen6_data.h generated from PKSM-Core (FlagBrew, GPL-3.0) by emu3ds/gen_gen6_data.py.
 3DS emulator SHINY HUNT / NUZLOCKE TRACKER / BOSS RETRY (emu3ds/challenge3ds.h): the battle's foe read as PokeDaisy 1.7.2-beta.1's Gen6Reader.kt reads it (GPL-3.0); the places' names from the cart's own text and zone records.
+
+This program is free software under the GNU General Public License version 3 (LICENSE.txt),
+built on melonDS. Its source code:
+  https://github.com/mamesj/fulldex
+SDL2 (SDL2.dll on Windows, libSDL2-2.0.so.0 on Linux) is under the zlib licence
+(LICENSE-SDL2.txt).
+Pokemon is a trademark of Nintendo, Creatures and GAME FREAK. This project is not affiliated
+with or endorsed by them. The box art in the game list belongs to Nintendo, Creatures,
+GAME FREAK and The Pokemon Company and is shown only to tell the games apart; if you hold the
+rights and want it removed, open an issue on the GitHub page and it will be taken out.
+
+The GBA games are played by mGBA (Mozilla Public License 2.0, LICENSE-mGBA.txt) with Pokemon
+GBA Widescreen's changes; its source: https://github.com/mamesj/pokemon-gba-widescreen
