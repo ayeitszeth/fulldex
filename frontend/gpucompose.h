@@ -122,10 +122,11 @@ public:
             if (el.wideOnly && (!useWide || wide->centerOnly)) continue;
             if (!useWide || wide->centerOnly) el.holeCount = 0;
             const float s = v.unit * el.scale;
+            const float x = v.originX + el.dx * v.unit;
             SDL_Rect dst;
-            dst.x = MergedPixel(v.originX + el.dx * v.unit);
+            dst.x = MergedPixel(x);
             dst.y = MergedPixel(v.originY + el.dy * v.unit);
-            dst.w = (int)(el.sw * s * el.stretchX + 0.5f);
+            dst.w = el.OutputWidth(x, s * el.stretchX);
             dst.h = (int)(el.sh * s + 0.5f);
             if (dst.w <= 0 || dst.h <= 0 || el.sw <= 0 || el.sh <= 0) continue;
             // The outline first, for a plain rectangle as for a piece (the chosen battle button's
@@ -478,9 +479,10 @@ private:
         int outW, int outH, const MergedView& v, bool smooth, int side, bool handled[192])
     {
         if (!scene.keepWideOverBackdrop || !wide.transparentRear) return;
-        const int wingStart = side ? std::max(0, (int)(v.originX + 255 * v.unit)) : 0;
-        const int wingEnd = side ? outW : std::min(outW, (int)std::ceil(v.originX + v.unit - 0.5f));
-        const int seam = side ? (int)(v.originX + 256 * v.unit) : (int)std::ceil(v.originX - 0.5f);
+        const int seam = side ? v.ScreenRight() : v.ScreenLeft();
+        const int cover = (int)std::ceil(v.unit);
+        const int wingStart = side ? std::max(0, seam - cover) : 0;
+        const int wingEnd = side ? outW : std::min(outW, seam + cover);
         const int width = wingEnd - wingStart;
         if ((side ? seam >= outW : seam <= 0) || width <= 0) return;
 
@@ -516,7 +518,7 @@ private:
         if (!BackdropWing.empty())
         {
             SDL_Texture* tex = Make(BackdropWingTex[side], width, 192);
-            const SDL_Rect dst = { wingStart, (int)v.originY, width, (int)(192 * v.unit + 0.5f) };
+            const SDL_Rect dst = { wingStart, MergedPixel(v.originY), width, (int)(192 * v.unit + 0.5f) };
             if (!tex || SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND) != 0 ||
                 SDL_SetTextureScaleMode(tex, SDL_ScaleModeNearest) != 0 ||
                 SDL_UpdateTexture(tex, nullptr, BackdropWing.data(), width * 4) != 0 ||
@@ -617,8 +619,8 @@ private:
 
         const ScreenImage& top = screens[scene.items[0].screen];
         if (!top.flags) return;
-        const int left = (int)v.originX, right = (int)(v.originX + 256 * v.unit);
-        const int y0 = (int)v.originY, h = (int)(192 * v.unit + 0.5f);
+        const int left = v.ScreenLeft(), right = v.ScreenRight();
+        const int y0 = MergedPixel(v.originY), h = (int)(192 * v.unit + 0.5f);
         // Rows of the top screen that are only black backdrop (a door's wipe): black across the view.
         {
             SDL_SetRenderDrawBlendMode(R, SDL_BLENDMODE_NONE);
@@ -716,13 +718,15 @@ private:
             const float tw = 16 * v.unit;
             for (int k = 0; k * tw < barW; k++)
             {
-                const float x = side == 0 ? v.originX - (k + 1) * tw : v.originX + 256 * v.unit + k * tw;
-                const float x0 = std::max(x, 0.0f), x1 = std::min(x + tw, (float)outW);
-                if (x1 <= x0) continue;
-                const SDL_Rect src = { (int)std::lround((x0 - x) / v.unit), 0,
-                    std::max(1, (int)std::lround((x1 - x0) / v.unit)), 192 };
-                const SDL_FRect dst = { x0, (float)y0, x1 - x0, (float)h };
-                SDL_RenderCopyF(R, e, &src, &dst);
+                const float x = side == 0 ? left - (k + 1) * tw : right + k * tw;
+                const float end = side == 0 ? left - k * tw : right + (k + 1) * tw;
+                const float x0 = std::max(x, 0.0f), x1 = std::min(end, (float)outW);
+                const int dx = (int)std::lround(x0);
+                const SDL_Rect dst = { dx, y0, (int)std::lround(x1) - dx, h };
+                if (dst.w <= 0) continue;
+                const int srcWidth = std::clamp((int)std::lround((x1 - x0) / v.unit), 1, 16);
+                const SDL_Rect src = { side ? 0 : 16 - srcWidth, 0, srcWidth, 192 };
+                SDL_RenderCopy(R, e, &src, &dst);
             }
             if (anyInner)
                 if (SDL_Texture* in = Make(EdgeInTex[side], 1, 192))
@@ -730,8 +734,9 @@ private:
                     SDL_SetTextureBlendMode(in, EdgeCustomFailed ? SDL_BLENDMODE_BLEND : EdgeMode);
                     SDL_SetTextureScaleMode(in, SDL_ScaleModeNearest);
                     SDL_UpdateTexture(in, nullptr, EdgeIn, 4);
-                    const SDL_FRect dst = { side ? v.originX + 255 * v.unit : v.originX, (float)y0, v.unit, (float)h };
-                    SDL_RenderCopyF(R, in, nullptr, &dst);
+                    const int cover = (int)std::ceil(v.unit);
+                    const SDL_Rect dst = { side ? right - cover : left, y0, cover, h };
+                    SDL_RenderCopy(R, in, nullptr, &dst);
                 }
         }
         // The weather's particles beside the screen (Scene::weatherObj, weatherRepeat): the top

@@ -212,5 +212,40 @@ int main() {
         SDL_DestroyRenderer(renderer);
         SDL_FreeSurface(surface);
     }
+    {
+        constexpr int width = 343, height = 193, row = 74;
+        constexpr uint32_t world = 0xFFE7EFE7, banner = 0xFF181818;
+        std::fill(pixels.begin(), pixels.end(), world);
+        std::fill(flags.begin(), flags.end(), 0x5F);
+        for (int y = 60; y < 80; ++y)
+        {
+            std::fill_n(pixels.data() + y * 256, 256, banner);
+            std::fill_n(flags.data() + y * 256, 256, LAYER_BG1);
+        }
+        Scene battle;
+        battle.items = { FullScreen(0) };
+        battle.wide = true;
+        const ScreenImage screens[2] = {{ pixels.data(), flags.data() }, {}};
+        const std::vector<uint32_t> worldPixels(width * height, world);
+        const WideImage wide { worldPixels.data(), width, height };
+        std::vector<uint32_t> output;
+        auto checkRow = [&] {
+            const auto first = output.begin() + row * width;
+            assert(std::all_of(first, first + width, [](uint32_t pixel) { return pixel == banner; }));
+        };
+        MergedCompose(battle, screens, width, height, output, false, &wide);
+        checkRow();
+
+        SDL_Surface* surface = SDL_CreateRGBSurfaceWithFormat(0, width, height, 32, SDL_PIXELFORMAT_ARGB8888);
+        assert(surface);
+        SDL_Renderer* renderer = SDL_CreateSoftwareRenderer(surface);
+        assert(renderer);
+        GpuCompositor compositor(renderer);
+        compositor.Draw(battle, screens, width, height, false, &wide);
+        assert(SDL_RenderReadPixels(renderer, nullptr, SDL_PIXELFORMAT_ARGB8888, output.data(), width * 4) == 0);
+        checkRow();
+        SDL_DestroyRenderer(renderer);
+        SDL_FreeSurface(surface);
+    }
     puts("Wide edges: tiled banners preserved; frame borders/arrows not repeated; falling leaves repeated, not streaked");
 }

@@ -111,6 +111,7 @@
 #include "auto_state.h"
 #include "CRC32.h"
 #include "rewind_history.h"
+#include "hitch_watch.h"
 #include "screen_effect.h"
 #include "state_preview.h"
 #include "android_second_screen.h"
@@ -5383,6 +5384,7 @@ int main(int argc, char** argv)
                 m.drop = LAYER_3D | LAYER_BACKDROP;
                 m.crisp = true;
                 m.wideOnly = true;
+                m.snapHorizontalEdges = true;
                 if (mine2D < 1 && !levelUp) m.sw = m.sh = 0;
                 // Boundless Black 2 announces an ability in a banner across the screen beside the Pokemon
                 // (the player's on BG2 from the left edge, over rows 120-140 to x 135 in a single battle;
@@ -5421,6 +5423,7 @@ int main(int argc, char** argv)
                             part->drop = (uint8_t)~winLayer;
                             part->crisp = true;
                             part->wideOnly = true;
+                            part->snapHorizontalEdges = true;
                             window.push_back(*part);
                         }
                     }
@@ -11601,8 +11604,12 @@ int main(int argc, char** argv)
     {
         timingFile = fopen(opt.timing.c_str(), "w");
         if (!timingFile) fprintf(stderr, "cannot write %s\n", opt.timing.c_str());
-        else fprintf(timingFile, "frame,total,input,emulate,scene,compose,present,wait,wait_3d,wait_wide,wide_lines,shot\n");
+        else fprintf(timingFile, "frame,total,input,emulate,scene,compose,present,wait,wait_3d,wait_wide,wide_lines,shot,ff_target_ms\n");
     }
+    const bool hitchBubble = getenv("SSR_HITCH_BUBBLE") != nullptr;
+    HitchWatch hitchWatch;
+    std::string hitchText;
+    uint32_t hitchAt = 0;
     uint64_t timingWait3D = 0, timingWaitWide = 0;
     bool timingShot = false, timingStarted = false;
     auto perfMark = [&](int phase) {
@@ -12756,10 +12763,21 @@ int main(int argc, char** argv)
             const double t = perfNow();
             SsrThreadStats& ts = SsrStats();
             const uint64_t w3 = ts.Wait3DNs.load(), ww = ts.WaitWideNs.load();
+            if (hitchBubble && timingStarted)
+                if (const auto found = hitchWatch.Add(frame, t - perfFrameStart))
+                {
+                    hitchText = found == HitchWatch::HITCH ? "Hitch detected: " + std::to_string((int)std::lround(t - perfFrameStart)) + " ms"
+                        : "Slowdown detected";
+                    hitchAt = SDL_GetTicks();
+                }
             if (timingStarted)
-                fprintf(timingFile, "%u,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%d,%d\n", frame, t - perfFrameStart,
+            {
+                const double picturePeriod = syncToDisplay ? refreshPeriod * refreshesPerFrame : paceTime;
+                const double fastTargetMs = ffRefreshes > 1 ? picturePeriod * ffRefreshes * 1000.0 : 0.0;
+                fprintf(timingFile, "%u,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%d,%d,%.3f\n", frame, t - perfFrameStart,
                     perfFrame[0], pipelined ? emuMs : perfFrame[1], perfFrame[2], perfFrame[3], perfFrame[4], perfFrame[5],
-                    (w3 - timingWait3D) / 1e6, (ww - timingWaitWide) / 1e6, WideLinesNow, timingShot ? 1 : 0);
+                    (w3 - timingWait3D) / 1e6, (ww - timingWaitWide) / 1e6, WideLinesNow, timingShot ? 1 : 0, fastTargetMs);
+            }
             timingWait3D = w3;
             timingWaitWide = ww;
             for (double& a : perfFrame) a = 0;
@@ -15209,9 +15227,8 @@ int main(int argc, char** argv)
         // (Fast forward's window of DS frames, counted as they run: a frame a picture holds is
         // counted then, because a direction's tap and Free Flight can lower the speed after the
         // count here chose it.)
-        static int paceFrames = 0;
-        static bool paceOn = false;
-        paceOn = false;
+        static FastForwardWindow paceWindow;
+        const bool paceWasOn = paceWindow.Next(perfNow());
         if (!paused && ((fastRequested && (!cfg.smartFast || ((pokeActions.Flags() & PK_NDS_FIELD_SCREEN) && !(pokeActions.Flags() & (PK_NDS_FIELD_LOCKED|PK_NDS_FIELD_TEXT))) || ((pokeActions.Flags() & PK_NDS_FIELD_BATTLE) && !(pokeActions.Flags() & PK_NDS_FIELD_BATTLE_INPUT)) || (!pokeActions.Supported() && (ffInBattle || lastFieldForSpeed)))) || busyFast))
         {
             const int target = std::max(2, cfg.fastSpeed);
@@ -15238,7 +15255,7 @@ int main(int argc, char** argv)
                 // slower than the speed set, never over two. A fresh start begins at one, and the
                 // speed set's frames in the first picture.)
                 static int paceRefresh = 1, paceTarget = 0, paceCount = 0;
-                static double paceAt = 0, paceSeen = 0, paceLast = 0, pacePicMean = 0;
+                static double paceSeen = 0, paceLast = 0, pacePicMean = 0;
                 // (A count that just did not hold is not tried again at once: the delay doubles
                 // with each failure, and a scene change, a gap since the last picture, clears it.)
                 static double paceRetryAt = 0, paceBackoff = 0;
@@ -15255,12 +15272,11 @@ int main(int argc, char** argv)
                 const double now = perfNow(); // (ms)
                 if (target != paceTarget)
                 {
-                    paceTarget = target; paceRefresh = 1; paceCount = 0; paceAt = now; paceFrames = 0;
+                    paceTarget = target; paceRefresh = 1; paceCount = 0; paceWindow.Restart(now);
                     paceRetryAt = paceBackoff = 0;
                     paceDownAt = paceDownBackoff = 0;
                     pacePics = pacePicsLate = 0; pacePicSum = 0;
                 }
-                else if (paceAt == 0) { paceAt = now; paceFrames = 0; }
                 // (A gap since the last fast-forward picture: a menu, a text box, the wait before
                 // the first picture. The DS ran no faster then, so the window it leaves is not a
                 // measure of the speed set and is dropped. A picture at the highest count takes
@@ -15268,16 +15284,16 @@ int main(int argc, char** argv)
                 const double since = paceLast > 0 ? now - paceLast : 0;
                 if (since > 150.0)
                 {
-                    paceAt = now; paceFrames = 0;
+                    paceWindow.Restart(now);
                     pacePics = pacePicsLate = 0; pacePicSum = 0;
                     paceRetryAt = paceBackoff = 0; // (a scene change: the count it left may fit again)
                     paceDownAt = paceDownBackoff = 0;
                 }
-                else if (paceRefresh > 1 && since > 0)
+                else if (paceRefresh > 1 && since > 0 && paceWasOn)
                 {
                     // (The picture just shown, made at two refreshes: judged by the interval it
                     // actually kept between one call and the next. Not the interval that carried
-                    // the gap above.)
+                    // the gap above, or pictures at normal speed.)
                     pacePics++;
                     pacePicSum += since;
                     if (since > paceTime * 2000.0 + 0.8) pacePicsLate++;
@@ -15311,13 +15327,12 @@ int main(int argc, char** argv)
                         paceRefresh--;
                     if (paceRefresh <= 1) paceCount = 0; // (one refresh again: the next rise takes the measure afresh)
                 }
-                const double window = now - paceAt;
-                if (window >= 500.0)
+                if (paceWindow.Ms(now) >= 500.0)
                 {
                     // (A few percent short is not worth another refresh: at 2x, two refreshes
                     // that run 4% short show 30 pictures a second and three that run exact show
                     // 20, and the pictures are what the eye has.)
-                    const double fps = paceFrames * 1000.0 / window;
+                    const double fps = paceWindow.Fps(now);
                     const double want = (1.0 / frameTime) * target;
                     paceSeen = fps;
                     pacePicMean = pacePics > 0 ? pacePicSum / pacePics : 0;
@@ -15366,8 +15381,7 @@ int main(int argc, char** argv)
                             && headroom >= hidden + 1.0)
                             paceCount = pacedCount(paceCount + step);
                     }
-                    paceAt = now;
-                    paceFrames = 0;
+                    paceWindow.Restart(now);
                     pacePics = pacePicsLate = 0;
                     pacePicSum = 0;
                 }
@@ -15384,12 +15398,12 @@ int main(int argc, char** argv)
                 ffRefreshes = paceRefresh;
                 // (Only while the pictures are spaced by the count: elsewhere the speed is the
                 // frames that fit a refresh and nothing is being decided.)
-                paceOn = true;
+                paceWindow.counting = true;
                 static int toldRefresh = 1, toldFrames = 0;
                 if (paceRefresh != toldRefresh || speed != toldFrames)
                 {
-                    fprintf(stderr, "[ff] %d refreshes a picture, %d frames, the speed set %d: the DS ran %.1f fps, pictures %.1f ms apart, a shown frame cost %.1f ms, a drawn one %.1f, a hidden one %.1f\n",
-                        paceRefresh, speed, target, paceSeen, pacePicMean, ffShownMs, ffDrawnMs, ffHiddenMs);
+                    fprintf(stderr, "[ff] frame=%u %d refreshes a picture, %d frames, the speed set %d: the DS ran %.1f fps, pictures %.1f ms apart, a shown frame cost %.1f ms, a drawn one %.1f, a hidden one %.1f\n",
+                        frame, paceRefresh, speed, target, paceSeen, pacePicMean, ffShownMs, ffDrawnMs, ffHiddenMs);
                     toldRefresh = paceRefresh;
                     toldFrames = speed;
                 }
@@ -15424,7 +15438,7 @@ int main(int argc, char** argv)
                 : lastFieldForSpeed;
             // (FAST FORWARD turned on in the menu stays on whatever is pressed (#111): the quarter second is for
             // fast forward held on its button, where a quick tap in a menu would otherwise move two or three places.)
-            if (FastForwardTapBrake(cfg.smartFast, dirs != 0, freeWalk, fastLock, now - dirSince, speed)) { speed = 1; ffTapSlow = true; }
+            if (FastForwardTapBrake(cfg.smartFast, dirs != 0, freeWalk, fastLock, now - dirSince, speed)) { speed = 1; ffTapSlow = true; paceWindow.counting = false; }
             if (speed == 1) ffRefreshes = 1;
         }
         {
@@ -16971,7 +16985,7 @@ int main(int argc, char** argv)
 #endif
             perfDsFrames += emuSpeed;
             if (fps120Diag) fps120Ticks += emuSpeed;
-            if (paceOn) paceFrames += emuSpeed;
+            paceWindow.Ran(emuSpeed);
             if (emuSpeed > 1) ffFrameMs = ffFrameMs > 0 ? ffFrameMs * 0.8 + 0.2 * emuMs / emuSpeed : emuMs / emuSpeed;
             // (Silent while the C-Gear's question is answered unseen.)
             if (cgearHidden && got > 0) std::fill(audioBuf.begin(), audioBuf.begin() + (size_t)got * 2, (int16_t)0);
@@ -18543,6 +18557,22 @@ int main(int argc, char** argv)
             canvas.Fill(tx, ty, tw, 13 * sc, ((0xC0 * fade / 255) << 24));
             canvas.Text(tx + 4 * sc, ty + 3 * sc, toast, sc, (fade << 24) | 0xFFFFFF);
             overlayUsed = true;
+        }
+        if (!hitchText.empty())
+        {
+            const uint32_t shown = SDL_GetTicks() - hitchAt;
+            if (shown >= 2500) hitchText.clear();
+            else if (!menu.open)
+            {
+                const float k = std::max(0.5f, outH / 720.0f);
+                auto K = [&](float v) { return (int)std::lround(v * k); };
+                const uint32_t fade = shown > 2000 ? (2500 - shown) * 255 / 500 : 255;
+                const int px = K(18), bw = SettingsArt::W(hitchText, px, true) + K(32), bh = K(40);
+                const int bx = K(16), by = outH - bh - K(16);
+                Glass::Round(canvas, bx, by, bw, bh, bh * 0.5f, ((0xEB * fade / 255) << 24) | 0x1E222B, ((0x3D * fade / 255) << 24) | 0xFFFFFF, std::max(1.0f, k));
+                SettingsArt::T(canvas, bx + K(16), by + K(26), hitchText, px, (fade << 24) | 0xFFD75E, true);
+                overlayUsed = true;
+            }
         }
         // (An achievement's celebration: its badge, title, points and rarity; or the game mastered.
         // One at a time, sliding up from the bottom, fading in and out.)

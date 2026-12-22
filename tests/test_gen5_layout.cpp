@@ -146,6 +146,44 @@ int main()
         Gen5Strip::KeepBoxes(plain, FullScreen(0), { foe, mine }, 1);
         assert(plain.items.size() == before && plain.items[0].holeCount == 0);
     }
+    {
+        constexpr int width = 640, height = 362;
+        constexpr uint32_t boxColor = 0xFF495151;
+        const MergedView view = MergedMakeView(width, height);
+        std::vector<uint32_t> topPixels(256 * 192, blue), worldPixels(256 * 192, blue);
+        std::vector<uint8_t> flags(256 * 192, 0x5F);
+        Element mine = Crop(0, 134, 106, 122, 36);
+        mine.dx = 128 + view.width / 2 - mine.sw;
+        mine.wideOnly = true;
+        mine.snapHorizontalEdges = true;
+        mine.drop = LAYER_3D | LAYER_BACKDROP;
+        for (int y = mine.sy; y < mine.sy + mine.sh; ++y)
+        {
+            std::fill_n(topPixels.data() + y * 256 + mine.sx, mine.sw, boxColor);
+            std::fill_n(flags.data() + y * 256 + mine.sx, mine.sw, LAYER_OBJ);
+        }
+        const ScreenImage battleScreens[2] = {{ topPixels.data(), flags.data() }, {}};
+        const WideImage wide { worldPixels.data(), 256, 192 };
+        Scene battle;
+        battle.wide = true;
+        battle.items = { FullScreen(0), mine };
+
+        const int y = MergedPixel(mine.dy * view.unit) + 8;
+        std::vector<uint32_t> output;
+        MergedCompose(battle, battleScreens, width, height, output, false, &wide);
+        assert(output[y * width + width - 1] == boxColor);
+
+        SDL_Surface* surface = SDL_CreateRGBSurfaceWithFormat(0, width, height, 32, SDL_PIXELFORMAT_ARGB8888);
+        assert(surface);
+        SDL_Renderer* renderer = SDL_CreateSoftwareRenderer(surface);
+        assert(renderer);
+        GpuCompositor compositor(renderer);
+        compositor.Draw(battle, battleScreens, width, height, false, &wide);
+        assert(SDL_RenderReadPixels(renderer, nullptr, SDL_PIXELFORMAT_ARGB8888, output.data(), width * 4) == 0);
+        assert(output[y * width + width - 1] == boxColor);
+        SDL_DestroyRenderer(renderer);
+        SDL_FreeSurface(surface);
+    }
     // The strip's command menu (Gen5Strip::Commands): FIGHT!, BAG, RUN and POKEMON as rounded
     // buttons on the moves' grid, on the band and inside the window, a click anywhere on each
     // landing inside the game's own button; FIGHT!'s label beside the icons of a double battle,

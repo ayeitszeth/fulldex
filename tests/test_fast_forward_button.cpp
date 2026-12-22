@@ -1,6 +1,23 @@
 #include "fast_forward_button.h"
 #include <cassert>
 #include <initializer_list>
+
+static double Measured(int slow, double pictureMs)
+{
+    FastForwardWindow w;
+    double now = 1000;
+    w.Next(now);
+    w.Restart(now);
+    w.counting = true;
+    for (int i = 0;; i++)
+    {
+        const bool fast = i == 0 || i % 10 >= slow;
+        if (i) { w.Next(now); if (fast && w.Ms(now) >= 500) return w.Fps(now); w.counting = fast; }
+        w.Ran(fast ? 2 : 1);
+        now += pictureMs;
+    }
+}
+
 int main()
 {
     FastForwardButton input;
@@ -71,6 +88,12 @@ int main()
     assert(FastForwardTapBrake(true, true, false, false, 0, 8));
     assert(!FastForwardTapBrake(true, true, false, false, 250, 8));
     assert(!FastForwardTapBrake(true, false, false, false, 0, 8));
+    for (int slow = 0; slow < 10; slow++)
+    {
+        const double fps = Measured(slow, 1000 / 59.8261);
+        assert(fps > 119.6 && fps < 119.7);
+        assert(Measured(slow, 1000 / 45.0) < 91);
+    }
     assert(FastForwardWatchedField(true, "top"));
     for (const char* scene : {"bag", "start-menu", "battle", "summary", "intro"})
         assert(!FastForwardWatchedField(true, scene));

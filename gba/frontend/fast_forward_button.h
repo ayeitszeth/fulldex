@@ -45,6 +45,25 @@ inline bool FastForwardTapBrake(bool smart, bool directions, bool freeWalk,
     return smart && speed > 1 && directions && !freeWalk && !latched && elapsed < 250;
 }
 
+struct FastForwardWindow
+{
+    double from = 0, seen = 0;
+    int frames = 0;
+    bool counting = false;
+    void Restart(double now) { from = now; frames = 0; }
+    bool Next(double now)
+    {
+        const bool was = counting;
+        if (!was) from += now - seen;
+        seen = now;
+        counting = false;
+        return was;
+    }
+    void Ran(int n) { if (counting) frames += n; }
+    double Ms(double now) const { return now - from; }
+    double Fps(double now) const { return frames * 1000.0 / Ms(now); }
+};
+
 // Function-watch games have no recompiled SoulSilver field probe. Use their own
 // watched field and the immediate scene, not the delayed display-layout hysteresis.
 inline bool FastForwardWatchedField(bool fieldSeen, const char* scene)

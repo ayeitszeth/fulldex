@@ -294,6 +294,8 @@ static void PaceOld()
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include "fast_forward_button.h"
+static unsigned frame = 0;
 static double Clock = 0; // (ms)
 static double perfNow() { return Clock; }
 static struct { int fastSpeed = 8; } cfg;
@@ -304,6 +306,7 @@ static double ffShownMs = 0, ffDrawnMs = 0, ffHiddenMs = 0, ffMusicMs = 0, ffPic
 static bool halfRate3D = false;
 static int speed = 1, ffRefreshes = 1, emuSpeed = 1, paceFrames = 0;
 static bool paceOn = false;
+static FastForwardWindow paceWindow;
 
 static void Pace();
 
@@ -331,6 +334,7 @@ static Costs For(int n, const Costs& c2, const Costs& c4, const Costs& c6)
 OLD
 static void Pace()
 {
+    const bool paceWasOn = paceWindow.Next(perfNow());
 PACER
 }
 
@@ -372,7 +376,9 @@ int main(int argc, char** argv)
         const double cost = (c.shown + c.drawn + std::max(0, n - 2) * c.hidden + 1.0) * sc;
         const double grid = paceTime * 1000.0 * ffRefreshes;
         Clock += std::max(cost, grid);
-        paceFrames += n;
+        if (old) paceFrames += n;
+        else paceWindow.Ran(n);
+        frame += n;
         auto ema = [](double& v, double x) { v = v > 0 ? v * 0.9 + 0.1 * x : x; };
         ema(ffShownMs, c.shown * sc);
         ema(ffDrawnMs, c.drawn * sc);
@@ -398,7 +404,8 @@ int main(int argc, char** argv)
             cpp = Path(folder) / 'pace.cpp'
             exe = Path(folder) / 'pace'
             cpp.write_text(harness)
-            subprocess.run(['c++', '-std=c++17', str(cpp), '-o', str(exe)], check=True)
+            subprocess.run(['c++', '-std=c++17', '-I', str(ROOT / 'gba/frontend'),
+                            str(cpp), '-o', str(exe)], check=True)
 
             def run(target, scene, old=False, half=False, scale=1.0, scale_at=-1.0):
                 args = [str(exe), str(target), scene]
@@ -444,7 +451,10 @@ int main(int argc, char** argv)
             self.assertEqual(table[(2, 'light2')][-1][1:], (2, 4))
             # (The 2x light case is exactly the old rule's: pictures every refresh.)
             self.assertEqual(table[(2, 'light')], run(2, 'light', old=True))
-            self.assertEqual(table[(2, 'light2')], run(2, 'light2', old=True))
+            self.assertEqual({(r, n) for at, r, n in run(2, 'light2', old=True) if at >= 1000},
+                             {(2, 4)})
+            self.assertEqual({(r, n) for at, r, n in table[(2, 'light2')] if at >= 1000},
+                             {(2, 4)})
             # (The even-step rule: the game drawing its 3D every other frame keeps the frames a
             # picture even at 3x and 8x.)
             for target in (3, 8):
