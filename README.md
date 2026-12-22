@@ -513,17 +513,24 @@ separately; compatibility of the individual packs requested in #266 still needs 
 
 ### Settings
 
-The same on every platform: on the game list's settings page (**H**, or **Y** / **△** on a
-controller, or SETTINGS at the top), or in the pause menu while you play (**Esc**, or
-**START** / **Options** / **+**). Each option is explained on the settings page.
+Open Settings from the game list with **H**, **Y** / **△** on a controller, or the
+**Settings** button. To see the options available while you play, open the pause
+menu with **Esc** or **START** / **Options** / **+**.
 
 | Group | Settings |
 |---|---|
 | DISPLAY | LANGUAGE, SCREEN LAYOUT (MERGED: the one widescreen picture), LARGE SCREEN, BORDERLESS FULLSCREEN, SMOOTH SCALING, DS SCREEN FILTER (OFF / SCANLINES / LCD GRID), GBA LCD EFFECT, BATTLE BUTTONS, FPS COUNTER |
 | SOUND | VOLUME (a slider: OFF, then 10% to 100%) |
-| GRAPHICS | 60 FPS, WIDESCREEN WORLD, WIDE MAP LOADING, 3D RESOLUTION (WORLD DETAIL on the Switch), LOWER RES WHEN BUSY, WORLD ON GPU, FAST FORWARD LOW RES |
+| GRAPHICS | 60 FPS, 120 FPS (EXPERIMENTAL, desktop DS), WIDESCREEN WORLD, WIDE MAP LOADING, 3D RESOLUTION (WORLD DETAIL on the Switch), LOWER RES WHEN BUSY, WORLD ON GPU, FAST FORWARD LOW RES |
 | CONTROLS | **KEYS AND BUTTONS** (give any DS button, the pause menu, fast forward, swapping the screens, save state or load state another key or controller button), START BUTTON, BUTTONS, STICK TOUCH CURSOR |
 | SHORTCUTS | DESKTOP SHORTCUTS (PC), HOME MENU ICONS (Switch): a shortcut for each game |
+
+For DS games on Windows, macOS and Linux, open the launcher's **Settings → Graphics**
+and turn on **120 FPS (EXPERIMENTAL)**. It starts off. Keep **60 FPS** on, turn
+**WORLD ON GPU** off where shown, and use a 120 Hz or faster display (119.88 Hz can
+report as 119 Hz). FullDex adds in-between pictures to supported software-rendered
+3D scenes, including compatible high-resolution 4:3 views, when rendering keeps up
+at normal speed. Gameplay, audio and 2D animation use the regular DS cadence.
 
 For DS games, **Settings → Playback → AUTO SAVE STATE** optionally keeps a separate
 state every minute, when the app goes into the background and when it exits normally.

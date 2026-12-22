@@ -104,6 +104,129 @@ int main() {
             subprocess.run(['c++', '-std=c++17', str(cpp), '-o', str(exe)], check=True)
             subprocess.run([str(exe)], check=True)
 
+    @unittest.skipUnless(shutil.which('c++'), 'C++ compiler required')
+    def test_extra_presents_keep_regular_deadlines_and_recover_from_overruns(self):
+        source = (ROOT / 'frontend/main.cpp').read_text()
+        draw = source[source.index('    auto presentFrame ='):source.index('    // One frame further ahead')]
+        enable = source[source.index('        auto enableExtraFrames ='):source.index('        if (paused) enableExtraFrames(false);')]
+        harness = r'''
+#include "ds120_pacing.h"
+#include <cassert>
+#include <cstdio>
+#include <string_view>
+#include <vector>
+
+struct WideImage { const uint32_t* pixels; uint64_t serial; int w, h; bool centerOnly = false; };
+struct Scene { const char* name = "field"; bool wide = true; };
+struct DrawJob { Scene scene; WideImage wide; bool extraWide = false, wantShot = false; };
+namespace melonDS {
+    struct {
+        bool ExtraFramesEnabled = false;
+        const uint32_t* FrontExtra = nullptr;
+        uint64_t FrontExtraForSerial = 0;
+        bool Owner = true;
+    } Wide;
+    bool WideGpuCurrent = false;
+    void WideResetExtraFrames() {
+        Wide.FrontExtra = nullptr;
+        Wide.FrontExtraForSerial = 0;
+    }
+}
+static uint64_t clockNow, presentDelay, extraAt;
+static bool extraDrawn;
+static uint64_t SDL_GetPerformanceCounter() { return ++clockNow; }
+static uint32_t SDL_GetTicks() { return clockNow / 1000; }
+static int SDL_GL_SetSwapInterval(int) { return 0; }
+static void SleepPrecise(double seconds) { clockNow += (uint64_t)(seconds * 1000000); }
+static double perfNow() { return clockNow / 1000.0; }
+static void SDL_RenderPresent(void*) {
+    if (extraDrawn) {
+        extraAt = clockNow;
+        clockNow += presentDelay;
+    }
+}
+
+static void Run(int hz) {
+    clockNow = 1000000;
+    bool syncToDisplay = false, swapPaced = false, pipelined = false, perfOn = false;
+    int swapQuick = 0, swapSlow = 0, swapShort = 0;
+    uint64_t perfFreq = 1000000, nextTick = clockNow + 16715, lastShownAt = 0, lastPresentRet = 0, lastRefresh = 0;
+    int shownGaps = 0, shownGapsLong = 0, presented = 0, shownFps = 0, refreshSamples = 0;
+    uint32_t fpsSince = 1000;
+    double refreshPeriod = DS120Pacing::RefreshPeriod(hz), paceTime = 1.0 / 59.8261;
+    int refreshesPerFrame = 2, ffRefreshes = 1;
+    std::vector<double> presentIntervals;
+    void* renderer = nullptr;
+    bool ffPictureTimed = false;
+    double pictureWorkFrom = 0, emuFramesMs = 0, emuBeginMs = 0, ffPictureMs = 0;
+    auto perfMark = [](int) {};
+    uint64_t lastExtraSource = 0, extraBlockedUntil = 0;
+    std::string_view lastExtraScene;
+    int lastExtraWidth = 0, lastExtraHeight = 0;
+    bool lastExtraCenterOnly = false;
+    uint64_t extraComposeBudget = 2000, extraPresentBudget = 2000;
+    unsigned fps120Base = 0, fps120Extra = 0, fps120Candidates = 0, fps120Late = 0, fps120Overruns = 0;
+    const bool fps120Diag = true, fps120DisplayReady = DS120Pacing::DisplaySupports(hz);
+    bool paused = false, fastRequested = false, UseGpu3D = false, UseDSGpu = false, merged = true;
+    bool live = true;
+    auto liveWideForExtra = [&]() { return live; };
+    struct { bool open = false; } menu;
+    struct { bool fps60 = true; int slowDivisor = 1; } cfg;
+    Scene scene;
+    const uint32_t regular = 0, additional = 1;
+    const auto renderFrame = [&](DrawJob& job, bool isExtra = false) {
+        extraDrawn = isExtra;
+        assert(job.wide.pixels == (isExtra ? &additional : &regular));
+        assert((job.wide.serial == 0) == isExtra);
+        clockNow += 1200;
+    };
+    DRAW_LAMBDAS
+    ENABLE_LAMBDA
+    for (uint64_t tick = 0; tick < 40; ++tick) {
+        paused = tick == 3;
+        fastRequested = tick == 6;
+        live = tick != 9;
+        cfg.fps60 = tick != 12;
+        menu.open = tick == 14;
+        presentDelay = tick == 20 ? 11000 : 0;
+        extraAt = 0;
+        const auto deadline = nextTick;
+        enableExtraFrames(!paused && !fastRequested);
+        const bool usable = hz >= 119 && !paused && !fastRequested && live && cfg.fps60 && !menu.open;
+        assert(melonDS::Wide.ExtraFramesEnabled == usable);
+        melonDS::Wide.FrontExtra = usable ? &additional : nullptr;
+        melonDS::Wide.FrontExtraForSerial = tick == 16 ? tick : tick + 1;
+        DrawJob job {scene, {&regular, tick + 1, tick < 37 ? 960 : 1200, 720}, usable};
+        clockNow += tick == 18 ? 24000 : 4200;
+        drawFrame(job);
+        if (extraAt)
+            assert(extraAt >= deadline - 8358 && extraAt < deadline - 7000);
+        assert(job.wide.pixels == &regular && job.wide.serial == tick + 1);
+        const bool expectedExtra = hz >= 119 &&
+            (tick == 1 || tick == 2 || tick == 5 || tick == 8 || tick == 11 ||
+             tick == 17 || tick == 20 || tick == 36 || tick == 38 || tick == 39);
+        assert((extraAt != 0) == expectedExtra);
+        if (tick != 18 && (tick != 20 || hz < 119))
+            assert(lastShownAt >= deadline && lastShownAt <= deadline + 3);
+        assert(nextTick > lastShownAt && nextTick - lastShownAt > 12000);
+    }
+    assert(fps120Base == 40 && presented == 40 + fps120Extra);
+    assert(fps120Overruns == (hz >= 119 ? 1 : 0));
+}
+
+int main() {
+    Run(60);
+    Run(119);
+    Run(120);
+}
+'''
+        with tempfile.TemporaryDirectory() as folder:
+            cpp = Path(folder) / 'extras.cpp'
+            exe = Path(folder) / 'extras'
+            cpp.write_text(harness.replace('DRAW_LAMBDAS', draw).replace('ENABLE_LAMBDA', enable))
+            subprocess.run(['c++', '-std=c++17', '-I', str(ROOT / 'frontend'), str(cpp), '-o', str(exe)], check=True)
+            subprocess.run([str(exe)], check=True)
+
 
 class FastForwardPaceTests(unittest.TestCase):
     # (The pacer, taken from main.cpp and run against the costs the Air X measured for a
@@ -171,6 +294,7 @@ static void PaceOld()
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include "fast_forward_button.h"
 static unsigned frame = 0;
 static double Clock = 0; // (ms)
 static double perfNow() { return Clock; }
@@ -182,6 +306,7 @@ static double ffShownMs = 0, ffDrawnMs = 0, ffHiddenMs = 0, ffMusicMs = 0, ffPic
 static bool halfRate3D = false;
 static int speed = 1, ffRefreshes = 1, emuSpeed = 1, paceFrames = 0;
 static bool paceOn = false;
+static FastForwardWindow paceWindow;
 
 static void Pace();
 
@@ -209,6 +334,7 @@ static Costs For(int n, const Costs& c2, const Costs& c4, const Costs& c6)
 OLD
 static void Pace()
 {
+    const bool paceWasOn = paceWindow.Next(perfNow());
 PACER
 }
 
@@ -250,7 +376,8 @@ int main(int argc, char** argv)
         const double cost = (c.shown + c.drawn + std::max(0, n - 2) * c.hidden + 1.0) * sc;
         const double grid = paceTime * 1000.0 * ffRefreshes;
         Clock += std::max(cost, grid);
-        paceFrames += n;
+        if (old) paceFrames += n;
+        else paceWindow.Ran(n);
         frame += n;
         auto ema = [](double& v, double x) { v = v > 0 ? v * 0.9 + 0.1 * x : x; };
         ema(ffShownMs, c.shown * sc);
@@ -277,7 +404,8 @@ int main(int argc, char** argv)
             cpp = Path(folder) / 'pace.cpp'
             exe = Path(folder) / 'pace'
             cpp.write_text(harness)
-            subprocess.run(['c++', '-std=c++17', str(cpp), '-o', str(exe)], check=True)
+            subprocess.run(['c++', '-std=c++17', '-I', str(ROOT / 'gba/frontend'),
+                            str(cpp), '-o', str(exe)], check=True)
 
             def run(target, scene, old=False, half=False, scale=1.0, scale_at=-1.0):
                 args = [str(exe), str(target), scene]
@@ -323,7 +451,10 @@ int main(int argc, char** argv)
             self.assertEqual(table[(2, 'light2')][-1][1:], (2, 4))
             # (The 2x light case is exactly the old rule's: pictures every refresh.)
             self.assertEqual(table[(2, 'light')], run(2, 'light', old=True))
-            self.assertEqual(table[(2, 'light2')], run(2, 'light2', old=True))
+            self.assertEqual({(r, n) for at, r, n in run(2, 'light2', old=True) if at >= 1000},
+                             {(2, 4)})
+            self.assertEqual({(r, n) for at, r, n in table[(2, 'light2')] if at >= 1000},
+                             {(2, 4)})
             # (The even-step rule: the game drawing its 3D every other frame keeps the frames a
             # picture even at 3x and 8x.)
             for target in (3, 8):

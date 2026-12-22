@@ -1,0 +1,5 @@
+[perf] input 0.37  emulate 1.78  scene 0.34  compose 0.81  present 13.52  wait 0.00 ms; worst frame 45.1 ms; waited for 3D 0.00 wide 0.00 ms (wide lines 720); of compose, the world picture's upload 0.42 ms; present interval mean 16.797 sd 1.661 p99 17.16 max 45.07 ms; shown over 17.5 ms after the last: 1 of 298
+[perf] input 0.07  emulate 1.75  scene 0.30  compose 0.83  present 13.75  wait 0.00 ms; worst frame 17.2 ms; waited for 3D 0.00 wide 0.00 ms (wide lines 720); of compose, the world picture's upload 0.46 ms; present interval mean 16.715 sd 0.135 p99 17.15 max 17.15 ms; shown over 17.5 ms after the last: 0 of 300
+[60fps] 304 in-between frames drawn in 251380 frames
+[changes] top screen changed on 184 of 251380 frames
+[audio] 1043022 samples, peak 20350, rms 3512.4

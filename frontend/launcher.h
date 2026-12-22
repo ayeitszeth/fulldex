@@ -14069,6 +14069,9 @@ inline std::vector<Setting> SettingsList()
 #endif
     l.push_back({ "fps60", "60 FPS", onOff, "1", "ON: THE 3D WORLD GETS IN-BETWEEN FRAMES AND MOVES AT 60 FRAMES A SECOND (THE GAMES DRAW IT AT 30). OFF: 30 AS ON A DS." });
 #ifndef SSR_PHONE
+    l.push_back({ "fps120", "120 FPS (EXPERIMENTAL)", onOff, "0",
+                  "REQUIRES 60 FPS. YOUR DISPLAY MUST REPORT 119 HZ OR HIGHER. "
+                  "ADDS IN-BETWEEN FRAMES IN SUPPORTED SOFTWARE-RENDERED DS 3D SCENES AT NORMAL SPEED WHEN RENDERING KEEPS UP." });
     l.push_back({ "fullscreen", "BORDERLESS FULLSCREEN", onOff, "1", "ON: FILLS YOUR SCREEN AS A BORDERLESS WINDOW AT ITS OWN RESOLUTION. SWITCHING TO OTHER WINDOWS IS INSTANT. F11 DOES THE SAME." });
 #endif
 #endif
@@ -14275,7 +14278,8 @@ inline const char* SettingSynonyms(const char* key)
         { "aspect", "widescreen 16:9 4:3 stretch ratio shape" }, { "view", "layout screens dual single merged hybrid side by side vertical" },
         { "large_screen", "big screen layout" }, { "fullscreen", "window windowed full screen borderless" }, { "smooth", "blur sharp scaling pixels filter" },
         { "screen_filter", "shader crt scanlines lcd retro filter" }, { "gba_lcd", "shader lcd grid gba" }, { "show_fps", "framerate frames performance" },
-        { "fps60", "framerate frames smooth 60fps" }, { "wide", "widescreen world 16:9" }, { "wide_lines", "resolution quality detail upscale hd" },
+        { "fps60", "framerate frames smooth 60fps" }, { "fps120", "framerate frames smooth 120fps refresh rate" },
+        { "wide", "widescreen world 16:9" }, { "wide_lines", "resolution quality detail upscale hd" },
         { "busy_detail", "performance lag slow" }, { "volume", "sound music audio mute quiet loud" },
         { "ra", "achievements cheevos trophies" }, { "!ra_login", "achievements account login sign in" },
         { "!updates", "update version new download upgrade" }, { "!releases", "changelog notes version new" },
@@ -14640,7 +14644,7 @@ inline std::string SettingSentence(const std::string& s)
         { "GITHUB", "GitHub" }, { "RETROACHIEVEMENTS", "RetroAchievements" }, { "XBOX", "Xbox" }, { "JOY", "Joy" },
         { "MISSIONCONTROL", "MissionControl" }, { "SYS", "sys" }, { "FULLDEX", "FullDex" }, { "WINDOWS", "Windows" }, { "MAC", "Mac" },
         { "LINUX", "Linux" }, { "ANDROID", "Android" }, { "IPHONE", "iPhone" }, { "SWITCH", "Switch" }, { "STEAM", "Steam" }, { "STEAMGRIDDB", "SteamGridDB" }, { "TXT", "txt" },
-        { "GODMODE9", "GodMode9" }, { "ALTWFC", "AltWFC" }, { "WFZWEI", "WFZwei" }, { "RETROARCH", "RetroArch" }, { "SYNCTHING", "Syncthing" },
+        { "GODMODE9", "GodMode9" }, { "ALTWFC", "AltWFC" }, { "WFZWEI", "WFZwei" }, { "RETROARCH", "RetroArch" }, { "SYNCTHING", "Syncthing" }, { "HZ", "Hz" },
         { "POK\xC3\x89MON", "Pok\xC3\xA9mon" }, { "POK\xC3\x89" "DEX", "Pok\xC3\xA9" "dex" }, { "POK\xC3\xA9MON", "Pok\xC3\xA9mon" }, { "FIRERED", "FireRed" }, { "LEAFGREEN", "LeafGreen" } };
     // (GERMAN: its nouns keep their capital, de_nouns.h; DV, FP, KP and PKT are the games' own abbreviations.)
     static const std::unordered_set<std::string> deNouns = [] {
@@ -14706,7 +14710,8 @@ inline int SettingIcon(const Setting& s, int group)
     if (!s.key) return Glass::I_INFO;
     static const std::pair<const char*, int> own[] = {
         { "view", Glass::I_LAYOUT }, { "large_screen", Glass::I_EXPAND }, { "fullscreen", Glass::I_FULLSCREEN }, { "aspect", Glass::I_RATIO }, { "smooth", Glass::I_SCREENS },
-        { "screen_filter", Glass::I_SPARKLE }, { "gba_lcd", Glass::I_SPARKLE }, { "battle_buttons", Glass::I_PAD }, { "show_fps", Glass::I_GAUGE }, { "fps60", Glass::I_FAST }, { "wide", Glass::I_RATIO },
+        { "screen_filter", Glass::I_SPARKLE }, { "gba_lcd", Glass::I_SPARKLE }, { "battle_buttons", Glass::I_PAD }, { "show_fps", Glass::I_GAUGE },
+        { "fps60", Glass::I_FAST }, { "fps120", Glass::I_FAST }, { "wide", Glass::I_RATIO },
         { "wide_map", Glass::I_GLOBE }, { "wide_lines", Glass::I_LAYERS }, { "busy_detail", Glass::I_GAUGE }, { "ff_low_res", Glass::I_FAST },
         { "wide_gpu", Glass::I_CHIP }, { "volume", Glass::I_SPEAKER }, { "start_button", Glass::I_PAD }, { "buttons", Glass::I_PAD },
         { "pad_touch", Glass::I_PAD }, { "!keys", Glass::I_PAD }, { "!shortcuts", Glass::I_WINDOW }, { "!steam_launcher", Glass::I_GLOBE }, { "!steam_refresh", Glass::I_GLOBE }, { "!forwarders", Glass::I_WINDOW },
